@@ -245,6 +245,42 @@ app.get('/api/updates', auth, async (req, res) => {
     res.json({ serverTime: nowMs(), changed, unread, total: convs.length });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
+/* بدء محادثة مع رقم جديد: نتأكد إنه على واتساب الأول، وبعدين نبعت أول رسالة */
+app.post('/api/new-chat', auth, async (req, res) => {
+  const { phone, text, by } = req.body || {};
+  const digits = String(phone || '').replace(/[^0-9]/g, '');
+  if (digits.length < 8 || digits.length > 15) return res.status(400).json({ error: 'bad_phone' });
+  try {
+    const chk = await wa.checkNumber(digits);
+    if (!chk.exists) return res.status(404).json({ error: 'not_on_whatsapp', phone: digits });
+    const convId = 'inbox_conv_' + digits;
+    const at = nowMs();
+    const msgText = String(text || '').trim() || 'السلام عليكم';
+    await wa.sendText(digits, msgText);
+    const existing = await store.get(convId);
+    await store.put(convId, {
+      ...(existing || {}),
+      name: (existing && existing.name) || digits,
+      phone: digits,
+      ch: 'whatsapp',
+      status: 'replied',
+      lastText: msgText,
+      lastAt: at,
+      repliedBy: String(by || ''),
+      repliedAt: at,
+      unread: 0,
+      createdAt: (existing && existing.createdAt) || at
+    });
+    const msgId = 'inbox_msg_' + digits + '_' + at;
+    await store.put(msgId, { conv: convId, dir: 'out', text: msgText, at, by: String(by || ''), ch: 'whatsapp', sent: true });
+    logger.info({ conv: convId }, 'new chat started');
+    res.json({ ok: true, conv: convId, id: msgId });
+  } catch (e) {
+    logger.warn({ err: e.message }, 'new chat failed');
+    res.status(500).json({ error: e.message });
+  }
+});
+
 /* إرسال صورة أو ملف من التطبيق */
 app.post('/api/send-media', auth, express.json({ limit: '12mb' }), async (req, res) => {
   const { conv, by, fileName, mimetype, data, caption } = req.body || {};

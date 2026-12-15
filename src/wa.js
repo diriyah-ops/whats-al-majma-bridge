@@ -260,6 +260,17 @@ export function createWa({ store, logger, onIncoming }) {
     return '';
   }
 
+  /* هل الرقم ده على واتساب؟ بيرجّع الـ jid الحقيقي لو موجود */
+  async function checkNumber(phone) {
+    if (!state.sock || state.status !== 'connected') throw new Error('whatsapp_not_connected');
+    const digits = norm(phone);
+    if (!digits || digits.length < 8) return { exists: false };
+    const res = await state.sock.onWhatsApp(digits + '@s.whatsapp.net');
+    const hit = Array.isArray(res) ? res.find((x) => x && x.exists) : null;
+    if (!hit) return { exists: false };
+    return { exists: true, jid: hit.jid || digits + '@s.whatsapp.net', phone: digits };
+  }
+
   /* إرسال صورة أو ملف من رقم المجمع */
   async function sendMedia(phone, { buffer, mimetype = 'application/octet-stream', fileName = 'file', caption = '', kind = '' } = {}) {
     if (!state.sock || state.status !== 'connected') throw new Error('whatsapp_not_connected');
@@ -325,5 +336,5 @@ export function createWa({ store, logger, onIncoming }) {
     return snapshot();
   }
 
-  return { snapshot, sendText, sendMedia, logout, connect, requestNewPairingCode };
+  return { snapshot, sendText, sendMedia, checkNumber, logout, connect, requestNewPairingCode };
 }
