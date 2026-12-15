@@ -68,7 +68,7 @@ async function shrinkImage(buffer, mimetype) {
     return { buffer, mimetype };
   }
 }
-const MEDIA_MAX = 8 * 1024 * 1024;
+const MEDIA_MAX = 20 * 1024 * 1024;
 
 /* نرفع المرفق على تخزين Supabase ونرجّع رابط عام يفتح من التطبيق */
 async function uploadMedia(buffer, mimetype, fileName) {
@@ -345,7 +345,7 @@ app.post('/api/new-chat', auth, async (req, res) => {
 });
 
 /* إرسال صورة أو ملف من التطبيق */
-app.post('/api/send-media', auth, express.json({ limit: '12mb' }), async (req, res) => {
+app.post('/api/send-media', auth, express.json({ limit: '30mb' }), async (req, res) => {
   const body = req.body || {};
   const { conv, by, data } = body;
   let fileName = body.fileName, mimetype = body.mimetype, caption = body.caption;
