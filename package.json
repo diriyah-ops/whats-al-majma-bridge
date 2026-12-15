@@ -9,12 +9,15 @@
     "start": "node src/index.js",
     "dev": "node --watch src/index.js"
   },
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.4",
     "baileys": "^7.2.2",
     "express": "^4.21.2",
     "pino": "^9.5.0",
-    "qrcode": "^1.5.4"
+    "qrcode": "^1.5.4",
+    "jimp": "^1.6.1"
   }
 }
