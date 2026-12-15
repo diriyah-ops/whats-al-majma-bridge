@@ -3,6 +3,9 @@
  * One process: linked-device WhatsApp connection, inbox REST API for the web app,
  * and the outbox poller that sends staff replies from the complex number.
  */
+import { setDefaultResultOrder } from 'node:dns';
+/* بعض الاستضافات بتحاول IPv6 الأول وده بيعمل ETIMEDOUT مع سيرفرات ميديا واتساب */
+try { setDefaultResultOrder('ipv4first'); } catch (e) {}
 import express from 'express';
 import pino from 'pino';
 import { createClient } from '@supabase/supabase-js';

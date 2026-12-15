@@ -282,7 +282,19 @@ export function createWa({ store, logger, onIncoming }) {
       : isVideo ? { video: buffer, mimetype, caption: caption || undefined }
       : isAudio ? { audio: buffer, mimetype, ptt: false }
       : { document: buffer, mimetype, fileName, caption: caption || undefined };
-    return state.sock.sendMessage(jid, payload);
+    /* محاولتين: أول محاولة أحيانًا بتفشل بمهلة شبكة مع رفع الميديا */
+    let lastErr;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try { return await state.sock.sendMessage(jid, payload); }
+      catch (e) {
+        lastErr = e;
+        const msg = String((e && e.message) || '');
+        const retriable = /timed out|ETIMEDOUT|timeout|ECONNRESET/i.test(msg);
+        if (attempt === 2 || !retriable) throw e;
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+    }
+    throw lastErr;
   }
 
   async function sendText(phone, text) {
