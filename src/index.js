@@ -28,7 +28,27 @@ const nowMs = () => Date.now();
 
 /* ---------------- inbox storage ---------------- */
 
-async function saveIncoming({ phone, name, text, at, lid }) {
+const MEDIA_BUCKET = 'inbox-media';
+const MEDIA_MAX = 8 * 1024 * 1024;
+
+/* نرفع المرفق على تخزين Supabase ونرجّع رابط عام يفتح من التطبيق */
+async function uploadMedia(buffer, mimetype, fileName) {
+  const safe = String(fileName || 'file').replace(/[^\w.\-]+/g, '_').slice(-60) || 'file';
+  const path = Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '-' + safe;
+  const { error } = await supabase.storage.from(MEDIA_BUCKET).upload(path, buffer, { contentType: mimetype || 'application/octet-stream', upsert: true });
+  if (error) throw new Error('upload_failed: ' + error.message);
+  const { data } = supabase.storage.from(MEDIA_BUCKET).getPublicUrl(path);
+  return (data && data.publicUrl) || '';
+}
+
+async function saveIncoming({ phone, name, text, at, lid, media }) {
+  let mediaOut = null;
+  if (media && media.buffer) {
+    try {
+      const url = await uploadMedia(media.buffer, media.mimetype, media.fileName);
+      mediaOut = { url, mimetype: media.mimetype || '', fileName: media.fileName || '', kind: media.kind || '', size: media.size || media.buffer.length };
+    } catch (e) { logger.warn({ err: e.message }, 'incoming media upload failed'); }
+  }
   const convId = 'inbox_conv_' + phone;
   const existing = await store.get(convId);
   const d = existing || {};
@@ -45,7 +65,9 @@ async function saveIncoming({ phone, name, text, at, lid }) {
     unread: (Number(d.unread) || 0) + 1,
     createdAt: d.createdAt || at
   });
-  await store.put('inbox_msg_' + phone + '_' + at, { conv: convId, dir: 'in', text, at, by: '', ch: 'whatsapp', sent: true });
+  const row = { conv: convId, dir: 'in', text, at, by: '', ch: 'whatsapp', sent: true };
+  if (mediaOut) row.media = mediaOut;
+  await store.put('inbox_msg_' + phone + '_' + at, row);
   logger.info({ phone, chars: text.length }, 'incoming saved');
 }
 
@@ -62,7 +84,8 @@ async function listConversations() {
 
 const mapMsg = (r) => ({
   id: r.id, conv: r.data.conv, dir: r.data.dir, text: r.data.text, at: Number(r.data.at) || 0,
-  by: r.data.by || '', ch: 'whatsapp', sent: r.data.sent !== false
+  by: r.data.by || '', ch: 'whatsapp', sent: r.data.sent !== false,
+  media: r.data.media || null
 });
 
 /* آخر N رسالة بس — بالمعرّف (مفتاح أساسي) مش بفلترة jsonb، فبتفضل سريعة مع آلاف الرسايل */
@@ -162,7 +185,8 @@ async function flushOutbox() {
 /* ---------------- api ---------------- */
 
 const app = express();
-app.use(express.json({ limit: '256kb' }));
+const smallJson = express.json({ limit: '256kb' });
+app.use((req, res, next) => (req.path === '/api/send-media' ? next() : smallJson(req, res, next)));
 const ORIGINS = String(ALLOW_ORIGIN || '*').split(',').map((x) => x.trim()).filter(Boolean);
 app.use((req, res, next) => {
   // المصادقة بالتوكن مش بالكوكيز، فالسماح لأي أصل آمن ومش بيسمح بجلسة مستخدم
@@ -221,6 +245,39 @@ app.get('/api/updates', auth, async (req, res) => {
     res.json({ serverTime: nowMs(), changed, unread, total: convs.length });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
+/* إرسال صورة أو ملف من التطبيق */
+app.post('/api/send-media', auth, express.json({ limit: '12mb' }), async (req, res) => {
+  const { conv, by, fileName, mimetype, data, caption } = req.body || {};
+  if (!conv || !data) return res.status(400).json({ error: 'bad_request' });
+  let buffer;
+  try { buffer = Buffer.from(String(data).replace(/^data:[^,]*,/, ''), 'base64'); }
+  catch (e) { return res.status(400).json({ error: 'bad_base64' }); }
+  if (!buffer.length) return res.status(400).json({ error: 'empty' });
+  if (buffer.length > MEDIA_MAX) return res.status(413).json({ error: 'too_large', max: MEDIA_MAX });
+  const convRow = await store.get(conv);
+  const phone = (convRow && convRow.phone) || conv.replace('inbox_conv_', '');
+  if (!phone) return res.status(400).json({ error: 'bad_conv' });
+  try {
+    const url = await uploadMedia(buffer, mimetype, fileName);
+    const kind = /^image\//i.test(mimetype || '') ? 'image' : (/^video\//i.test(mimetype || '') ? 'video' : 'document');
+    const cap = String(caption || '').trim();
+    await wa.sendMedia(phone, { buffer, mimetype, fileName, caption: cap, kind });
+    const at = nowMs();
+    const msgId = 'inbox_msg_' + phone + '_' + at;
+    const text = cap || (kind === 'image' ? '[صورة]' : '[ملف] ' + (fileName || ''));
+    await store.put(msgId, {
+      conv, dir: 'out', text, at, by: String(by || ''), ch: 'whatsapp', sent: true,
+      media: { url, mimetype: mimetype || '', fileName: fileName || '', kind, size: buffer.length }
+    });
+    await store.put(conv, { ...(convRow || {}), status: 'replied', lastText: text, lastAt: at, repliedBy: String(by || ''), repliedAt: at, unread: 0 });
+    logger.info({ conv, kind, size: buffer.length }, 'media sent');
+    res.json({ ok: true, id: msgId, url });
+  } catch (e) {
+    logger.warn({ err: e.message, conv }, 'media send failed');
+    res.status(500).json({ error: e.message });
+  }
+});
+
 app.post('/api/reply', auth, async (req, res) => {
   const { conv, text, by } = req.body || {};
   if (!conv || !text || !String(text).trim()) return res.status(400).json({ error: 'bad_request' });

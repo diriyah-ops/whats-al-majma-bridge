@@ -6,6 +6,7 @@ import * as baileys from 'baileys';
 import { useStoreAuthState } from './supabase-auth-state.js';
 
 const makeWASocket = baileys.default || baileys.makeWASocket;
+const downloadMediaMessage = baileys.downloadMediaMessage;
 const { DisconnectReason, fetchLatestBaileysVersion, makeCacheableSignalKeyStore, Browsers } = baileys;
 
 const norm = (s) => String(s || '').replace(/[^0-9]/g, '');
@@ -203,8 +204,16 @@ export function createWa({ store, logger, onIncoming }) {
           if (!m.message || m.key.fromMe) continue;
           const jid = m.key.remoteJid || '';
           if (jid.endsWith('@g.us') || jid === 'status@broadcast') continue;
-          const text = extractText(m.message);
-          if (!text) continue;
+          let text = extractText(m.message);
+          const media = pickMedia(m.message);
+          if (!text && !media) continue;
+          if (media) {
+            try {
+              const buf = await downloadMediaMessage(m, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage });
+              if (buf && buf.length) { media.buffer = buf; media.size = buf.length; }
+            } catch (e) { logger.warn({ err: e.message }, 'media download failed'); }
+            if (!text) text = media.kind === 'image' ? '[صورة]' : '[مرفق]';
+          }
           const who = await resolveSender(sock, m, store, logger);
           if (!who.phone) continue;
           if (who.resolved === 'lid-only') logger.warn({ lid: who.lid }, 'saving message with LID as phone (unresolved)');
@@ -214,6 +223,7 @@ export function createWa({ store, logger, onIncoming }) {
             resolved: who.resolved,
             name: (m.pushName || '').trim(),
             text,
+            media: media && media.buffer ? media : null,
             at: Number(m.messageTimestamp || Date.now() / 1000) * 1000,
             id: m.key.id
           });
@@ -222,6 +232,20 @@ export function createWa({ store, logger, onIncoming }) {
         }
       }
     });
+  }
+
+  /* نوع المرفق + اسمه من الرسالة الواردة */
+  function pickMedia(msg) {
+    if (!msg) return null;
+    const im = msg.imageMessage;
+    if (im) return { kind: 'image', mimetype: im.mimetype || 'image/jpeg', fileName: 'image.jpg', caption: im.caption || '' };
+    const doc = msg.documentMessage;
+    if (doc) return { kind: 'document', mimetype: doc.mimetype || 'application/octet-stream', fileName: doc.fileName || 'file', caption: doc.caption || '' };
+    const vid = msg.videoMessage;
+    if (vid) return { kind: 'video', mimetype: vid.mimetype || 'video/mp4', fileName: 'video.mp4', caption: vid.caption || '' };
+    const aud = msg.audioMessage;
+    if (aud) return { kind: 'audio', mimetype: aud.mimetype || 'audio/ogg', fileName: 'audio.ogg', caption: '' };
+    return null;
   }
 
   function extractText(msg) {
@@ -234,6 +258,20 @@ export function createWa({ store, logger, onIncoming }) {
     if (msg.listResponseMessage) return msg.listResponseMessage.title || '';
     if (msg.reactionMessage) return '';
     return '';
+  }
+
+  /* إرسال صورة أو ملف من رقم المجمع */
+  async function sendMedia(phone, { buffer, mimetype = 'application/octet-stream', fileName = 'file', caption = '', kind = '' } = {}) {
+    if (!state.sock || state.status !== 'connected') throw new Error('whatsapp_not_connected');
+    const jid = norm(phone) + '@whatsapp.net';
+    const isImage = kind === 'image' || /^image\//i.test(mimetype);
+    const isVideo = kind === 'video' || /^video\//i.test(mimetype);
+    const isAudio = kind === 'audio' || /^audio\//i.test(mimetype);
+    const payload = isImage ? { image: buffer, mimetype, caption: caption || undefined }
+      : isVideo ? { video: buffer, mimetype, caption: caption || undefined }
+      : isAudio ? { audio: buffer, mimetype, ptt: false }
+      : { document: buffer, mimetype, fileName, caption: caption || undefined };
+    return state.sock.sendMessage(jid, payload);
   }
 
   async function sendText(phone, text) {
@@ -287,5 +325,5 @@ export function createWa({ store, logger, onIncoming }) {
     return snapshot();
   }
 
-  return { snapshot, sendText, logout, connect, requestNewPairingCode };
+  return { snapshot, sendText, sendMedia, logout, connect, requestNewPairingCode };
 }
