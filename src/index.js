@@ -245,11 +245,33 @@ app.get('/api/updates', auth, async (req, res) => {
     res.json({ serverTime: nowMs(), changed, unread, total: convs.length });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
+/* توحيد صيغة الرقم: 05xxxxxxxx و 5xxxxxxxx و +9665xxxxxxxx كلهم يبقوا 9665xxxxxxxx */
+function normalizePhone(raw) {
+  let d = String(raw || '').replace(/[^0-9]/g, '');
+  if (d.startsWith('00')) d = d.slice(2);
+  if (/^96605\d{8}$/.test(d)) return '966' + d.slice(4);      // 96605xxxxxxxx
+  if (/^05\d{8}$/.test(d)) return '966' + d.slice(1);          // 05xxxxxxxx
+  if (/^5\d{8}$/.test(d)) return '966' + d;                    // 5xxxxxxxx
+  if (/^9665\d{8}$/.test(d)) return d;                          // 9665xxxxxxxx
+  if (/^[1-9]\d{10,14}$/.test(d)) return d;                     // رقم دولي بكود دولة
+  return '';
+}
+
+/* فحص رقم بس من غير إرسال أي حاجة */
+app.get('/api/check-number', auth, async (req, res) => {
+  const digits = normalizePhone(req.query.phone);
+  if (!digits) return res.status(400).json({ error: 'bad_phone' });
+  try {
+    const r = await wa.checkNumber(digits);
+    res.json({ phone: digits, exists: !!r.exists });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 /* بدء محادثة مع رقم جديد: نتأكد إنه على واتساب الأول، وبعدين نبعت أول رسالة */
 app.post('/api/new-chat', auth, async (req, res) => {
   const { phone, text, by } = req.body || {};
-  const digits = String(phone || '').replace(/[^0-9]/g, '');
-  if (digits.length < 8 || digits.length > 15) return res.status(400).json({ error: 'bad_phone' });
+  const digits = normalizePhone(phone);
+  if (!digits) return res.status(400).json({ error: 'bad_phone' });
   try {
     const chk = await wa.checkNumber(digits);
     if (!chk.exists) return res.status(404).json({ error: 'not_on_whatsapp', phone: digits });
@@ -274,7 +296,7 @@ app.post('/api/new-chat', auth, async (req, res) => {
     const msgId = 'inbox_msg_' + digits + '_' + at;
     await store.put(msgId, { conv: convId, dir: 'out', text: msgText, at, by: String(by || ''), ch: 'whatsapp', sent: true });
     logger.info({ conv: convId }, 'new chat started');
-    res.json({ ok: true, conv: convId, id: msgId });
+    res.json({ ok: true, conv: convId, id: msgId, phone: digits });
   } catch (e) {
     logger.warn({ err: e.message }, 'new chat failed');
     res.status(500).json({ error: e.message });
