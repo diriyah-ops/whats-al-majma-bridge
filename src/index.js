@@ -128,11 +128,11 @@ app.get('/api/qr', auth, (req, res) => { const s = wa.snapshot(); res.json({ sta
 app.get('/api/pairing', auth, (req, res) => {
   const s = wa.snapshot();
   const ageSec = s.pairAt ? Math.round((Date.now() - s.pairAt) / 1000) : null;
-  res.json({ status: s.status, connected: s.connected, number: s.number, phone: s.pairPhone, code: s.pairCode, ageSec, expiresInSec: s.pairAt ? Math.max(0, 90 - ageSec) : null });
+  res.json({ status: s.status, connected: s.connected, number: s.number, phone: s.pairPhone, code: s.pairCode, pairError: s.pairError || '', ageSec, expiresInSec: s.pairAt ? Math.max(0, 90 - ageSec) : null });
 });
 app.post('/api/pairing/restart', auth, async (req, res) => {
   const s = await wa.requestNewPairingCode();
-  res.json({ status: s.status, code: s.pairCode, phone: s.pairPhone });
+  res.json({ status: s.status, code: s.pairCode, phone: s.pairPhone, pairError: s.pairError || '' });
 });
 app.post('/api/logout', auth, async (req, res) => { await wa.logout(); res.json({ ok: true }); });
 

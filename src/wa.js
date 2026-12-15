@@ -28,6 +28,8 @@ export function createWa({ store, logger, onIncoming }) {
   let auth = null;
   let reconnectTimer = null;
   let stopped = false;
+  let wantPair = false;        // request a pairing code only when asked (never automatically)
+  let reconnectAttempts = 0;   // exponential backoff so we never hammer WhatsApp
 
   async function connect() {
     if (stopped) return;
@@ -48,7 +50,7 @@ export function createWa({ store, logger, onIncoming }) {
     state.sock = sock;
 
     sock.ev.on('creds.update', auth.saveCreds);
-    if (PAIR_PHONE) setTimeout(() => askPairingCode(), 6000);
+    if (PAIR_PHONE && wantPair) setTimeout(() => askPairingCode(), 6000);
 
     // ربط بكود من الموبايل بدل مسح QR
     let pairRequested = false;
@@ -59,12 +61,15 @@ export function createWa({ store, logger, onIncoming }) {
         const raw = await sock.requestPairingCode(PAIR_PHONE);
         state.pairCode = String(raw || '').replace(/[^0-9A-Z]/gi, '').replace(/(.{4})(.{4})/, '$1-$2');
         state.pairAt = Date.now();
+        state.pairError = '';
+        wantPair = false;
         state.status = 'pairing';
         logger.info({ code: state.pairCode }, 'pairing code issued');
       } catch (e) {
         pairRequested = false;
+        wantPair = false;
+        state.pairError = e.message;
         logger.error({ err: e.message, attempt }, 'requestPairingCode failed');
-        if (attempt < 3) setTimeout(() => askPairingCode(attempt + 1), 4000);
       }
     };
 
@@ -77,6 +82,7 @@ export function createWa({ store, logger, onIncoming }) {
         if (state.status !== 'pairing') state.status = 'qr';
       }
       if (connection === 'open') {
+        reconnectAttempts = 0;
         state.status = 'connected';
         state.qrDataUrl = '';
         state.pairCode = '';
@@ -96,7 +102,9 @@ export function createWa({ store, logger, onIncoming }) {
         }
         if (!stopped) {
           clearTimeout(reconnectTimer);
-          reconnectTimer = setTimeout(() => { connect().catch((e) => logger.error({ err: e.message }, 'reconnect failed')); }, 3000);
+          reconnectAttempts += 1;
+          const waitMs = Math.min(180000, 15000 * reconnectAttempts);
+          reconnectTimer = setTimeout(() => { connect().catch((e) => logger.error({ err: e.message }, 'reconnect failed')); }, waitMs);
         }
       }
     });
@@ -164,6 +172,7 @@ export function createWa({ store, logger, onIncoming }) {
       pairCode: state.pairCode,
       pairAt: state.pairAt,
       pairPhone: PAIR_PHONE,
+      pairError: state.pairError || '',
       error: state.lastError,
       uptimeSec: Math.round((Date.now() - state.startedAt) / 1000)
     };
@@ -175,7 +184,14 @@ export function createWa({ store, logger, onIncoming }) {
     try { if (state.sock) state.sock.end(undefined); } catch {}
     state.status = 'starting';
     state.pairCode = '';
+    state.pairError = '';
+    reconnectAttempts = 0;
+    wantPair = true;
     await connect();
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline && wantPair && !state.pairCode) {
+      await new Promise((r) => setTimeout(r, 1000));
+    }
     return snapshot();
   }
 
