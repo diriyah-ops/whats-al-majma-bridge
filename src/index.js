@@ -32,6 +32,31 @@ const nowMs = () => Date.now();
 /* ---------------- inbox storage ---------------- */
 
 const MEDIA_BUCKET = 'inbox-media';
+const MAX_DIM = 1280;
+const JPEG_QUALITY = 80;
+
+/* تصغير الصور قبل الرفع: أسرع وأخف وبيقلل فشل الرفع */
+async function shrinkImage(buffer, mimetype) {
+  if (!/^image\//i.test(mimetype || '')) return { buffer, mimetype };
+  try {
+    const { Jimp, JimpMime } = await import('jimp');
+    const img = await Jimp.read(buffer);
+    const w = img.bitmap.width, h = img.bitmap.height;
+    const big = Math.max(w, h) > MAX_DIM;
+    const heavy = buffer.length > 300 * 1024;
+    if (!big && !heavy) return { buffer, mimetype };
+    if (big) {
+      const scale = MAX_DIM / Math.max(w, h);
+      img.resize({ w: Math.round(w * scale), h: Math.round(h * scale) });
+    }
+    const out = await img.getBuffer(JimpMime.jpeg, { quality: JPEG_QUALITY });
+    if (out && out.length && out.length < buffer.length) return { buffer: out, mimetype: 'image/jpeg' };
+    return { buffer, mimetype };
+  } catch (e) {
+    logger.warn({ err: e.message }, 'image shrink skipped');
+    return { buffer, mimetype };
+  }
+}
 const MEDIA_MAX = 8 * 1024 * 1024;
 
 /* نرفع المرفق على تخزين Supabase ونرجّع رابط عام يفتح من التطبيق */
@@ -319,6 +344,10 @@ app.post('/api/send-media', auth, express.json({ limit: '12mb' }), async (req, r
   const phone = (convRow && convRow.phone) || conv.replace('inbox_conv_', '');
   if (!phone) return res.status(400).json({ error: 'bad_conv' });
   try {
+    const shrunk = await shrinkImage(buffer, mimetype);
+    buffer = shrunk.buffer;
+    mimetype = shrunk.mimetype;
+    if (/^image\/jpe?g$/i.test(mimetype) && /\.(png|heic|webp)$/i.test(fileName || '')) fileName = String(fileName).replace(/\.[^.]+$/, '.jpg');
     const url = await uploadMedia(buffer, mimetype, fileName);
     const kind = /^image\//i.test(mimetype || '') ? 'image' : (/^video\//i.test(mimetype || '') ? 'video' : 'document');
     const cap = String(caption || '').trim();
@@ -349,5 +378,14 @@ app.post('/api/reply', auth, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.listen(PORT, () => logger.info({ port: PORT }, 'bridge listening'));
+app.listen(PORT, () => {
+  logger.info({ port: PORT }, 'bridge listening');
+  /* ping داخلي كل ٩ دقايق عشان الخدمة المجانية ما تنامش وسط رفع ميديا */
+  const selfUrl = process.env.RENDER_EXTERNAL_URL || process.env.SELF_URL;
+  if (selfUrl) {
+    setInterval(() => {
+      fetch(selfUrl.replace(/\/$/, '') + '/api/health').catch(() => {});
+    }, 9 * 60 * 1000);
+  }
+});
 setInterval(() => { flushOutbox().catch((e) => logger.error({ err: e.message }, 'flushOutbox failed')); }, Number(OUTBOX_POLL_MS));

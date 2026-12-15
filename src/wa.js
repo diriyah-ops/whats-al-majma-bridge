@@ -285,7 +285,7 @@ export function createWa({ store, logger, onIncoming }) {
     /* محاولتين: أول محاولة أحيانًا بتفشل بمهلة شبكة مع رفع الميديا */
     let lastErr;
     for (let attempt = 1; attempt <= 2; attempt++) {
-      try { return await state.sock.sendMessage(jid, payload); }
+      try { return await state.sock.sendMessage(jid, payload, { mediaUploadTimeoutMs: 120000 }); }
       catch (e) {
         lastErr = e;
         const msg = String((e && e.message) || '');
