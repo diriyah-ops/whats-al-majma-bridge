@@ -282,19 +282,27 @@ export function createWa({ store, logger, onIncoming }) {
       : isVideo ? { video: buffer, mimetype, caption: caption || undefined }
       : isAudio ? { audio: buffer, mimetype, ptt: false }
       : { document: buffer, mimetype, fileName, caption: caption || undefined };
-    /* محاولتين: أول محاولة أحيانًا بتفشل بمهلة شبكة مع رفع الميديا */
-    let lastErr;
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      try { return await state.sock.sendMessage(jid, payload, { mediaUploadTimeoutMs: 120000 }); }
+    /* ٣ محاولات بفاصل تصاعدي، وبعدها نحاول نبعتها كملف لو الصورة فشلت */
+    const errors = [];
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try { return await state.sock.sendMessage(jid, payload, { mediaUploadTimeoutMs: 180000 }); }
       catch (e) {
-        lastErr = e;
+        errors.push('try' + attempt + ':' + String((e && e.message) || e));
         const msg = String((e && e.message) || '');
-        const retriable = /timed out|ETIMEDOUT|timeout|ECONNRESET/i.test(msg);
-        if (attempt === 2 || !retriable) throw e;
-        await new Promise((r) => setTimeout(r, 1500));
+        const retriable = /timed out|ETIMEDOUT|timeout|ECONNRESET|Connection Closed|closed/i.test(msg);
+        if (attempt === 3 || !retriable) break;
+        await new Promise((r) => setTimeout(r, attempt * 3000));
       }
     }
-    throw lastErr;
+    /* مسار بديل: نبعتها كملف بدل صورة */
+    if (isImage) {
+      try {
+        return await state.sock.sendMessage(jid, { document: buffer, mimetype, fileName, caption: caption || undefined }, { mediaUploadTimeoutMs: 180000 });
+      } catch (e) {
+        errors.push('document:' + String((e && e.message) || e));
+      }
+    }
+    throw new Error('media_failed | ' + errors.join(' | '));
   }
 
   async function sendText(phone, text) {
