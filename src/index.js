@@ -163,8 +163,12 @@ async function flushOutbox() {
 
 const app = express();
 app.use(express.json({ limit: '256kb' }));
+const ORIGINS = String(ALLOW_ORIGIN || '*').split(',').map((x) => x.trim()).filter(Boolean);
 app.use((req, res, next) => {
-  res.setHeader('Access-Control-Allow-Origin', ALLOW_ORIGIN);
+  const origin = String(req.get('origin') || '');
+  const allow = ORIGINS.includes('*') ? '*' : (ORIGINS.includes(origin) ? origin : ORIGINS[0] || '*');
+  res.setHeader('Access-Control-Allow-Origin', allow);
+  res.setHeader('Vary', 'Origin');
   res.setHeader('Access-Control-Allow-Headers', 'content-type,x-staff-token');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
   if (req.method === 'OPTIONS') return res.sendStatus(204);
