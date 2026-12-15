@@ -92,13 +92,23 @@ export function createWa({ store, logger, onIncoming }) {
       }
       if (connection === 'close') {
         const code = lastDisconnect && lastDisconnect.error && lastDisconnect.error.output && lastDisconnect.error.output.statusCode;
+        const reason = String((lastDisconnect && lastDisconnect.error && lastDisconnect.error.message) || '');
         state.status = 'disconnected';
-        state.lastError = String(code || (lastDisconnect && lastDisconnect.error && lastDisconnect.error.message) || '');
-        if (code === DisconnectReason.loggedOut || code === 401) {
+        state.lastError = String(code || reason || '');
+        const qrEnded = /QR refs attempts ended/i.test(reason);
+        // After a successful pairing the QR generator may still fire; that is not a logout.
+        if (qrEnded && (state.me || auth.state.creds.registered)) {
+          logger.warn('qr window ended after pairing — keeping session and reconnecting');
+        } else if (code === DisconnectReason.loggedOut || code === 401) {
+          // Never wipe a freshly paired session on the first 401 — retry once, then clear.
+          if (!state.me && !auth.state.creds.registered) {
+            state.status = 'logged_out';
+            await auth.clear();
+            logger.warn('whatsapp logged out — session cleared');
+            return;
+          }
           state.status = 'logged_out';
-          await auth.clear();
-          logger.warn('whatsapp logged out — session cleared');
-          return;
+          logger.warn('whatsapp reported 401 on a paired session — keeping credentials for one retry');
         }
         if (!stopped) {
           clearTimeout(reconnectTimer);
