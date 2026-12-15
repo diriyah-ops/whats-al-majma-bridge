@@ -18,6 +18,9 @@ const {
   STAFF_TOKEN,
   PORT = 8080,
   ALLOW_ORIGIN = '*',
+  GOOGLE_CLIENT_ID = '',
+  GOOGLE_CLIENT_SECRET = '',
+  PUBLIC_URL = '',
   OUTBOX_POLL_MS = 3000
 } = process.env;
 
@@ -68,7 +71,7 @@ async function shrinkImage(buffer, mimetype) {
     return { buffer, mimetype };
   }
 }
-const MEDIA_MAX = 20 * 1024 * 1024;
+const MEDIA_MAX = 100 * 1024 * 1024;
 
 /* نرفع المرفق على تخزين Supabase ونرجّع رابط عام يفتح من التطبيق */
 async function uploadMedia(buffer, mimetype, fileName) {
@@ -298,6 +301,100 @@ function normalizePhone(raw) {
   return '';
 }
 
+/* ---------------- Google Drive (تخزين المرفقات الكبيرة) ---------------- */
+const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+const DRIVE_KEY = 'inbox_drive_auth';
+const redirectUri = () => (PUBLIC_URL || 'https://whats-al-majma-bridge.onrender.com').replace(/\/$/, '') + '/api/drive/callback';
+
+app.get('/api/drive/auth', auth, (req, res) => {
+  if (!GOOGLE_CLIENT_ID) return res.status(400).json({ error: 'google_client_missing' });
+  const url = 'https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({
+    client_id: GOOGLE_CLIENT_ID,
+    redirect_uri: redirectUri(),
+    response_type: 'code',
+    scope: DRIVE_SCOPE,
+    access_type: 'offline',
+    prompt: 'consent',
+    include_granted_scopes: 'true'
+  }).toString();
+  res.json({ url, redirect_uri: redirectUri() });
+});
+
+app.get('/api/drive/callback', async (req, res) => {
+  const code = req.query.code;
+  if (!code) return res.status(400).send('missing code');
+  try {
+    const r = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        code: String(code),
+        client_id: GOOGLE_CLIENT_ID,
+        client_secret: GOOGLE_CLIENT_SECRET,
+        redirect_uri: redirectUri(),
+        grant_type: 'authorization_code'
+      })
+    });
+    const j = await r.json();
+    if (!j.refresh_token) return res.status(400).send('no refresh token: ' + JSON.stringify(j).slice(0, 200));
+    await store.put(DRIVE_KEY, { refresh_token: j.refresh_token, at: nowMs() });
+    logger.info('drive connected');
+    res.send('<h3>تم ربط جوجل درايف بنجاح ✅</h3><p>يمكنك قفل الصفحة.</p>');
+  } catch (e) {
+    res.status(500).send('exchange failed: ' + e.message);
+  }
+});
+
+async function driveToken() {
+  const row = await store.get(DRIVE_KEY);
+  if (!row || !row.refresh_token) return '';
+  const r = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: GOOGLE_CLIENT_ID,
+      client_secret: GOOGLE_CLIENT_SECRET,
+      refresh_token: row.refresh_token,
+      grant_type: 'refresh_token'
+    })
+  });
+  const j = await r.json();
+  return j.access_token || '';
+}
+
+/* رفع ملف على درايف + رابط عام للقراءة */
+async function uploadDrive(buffer, fileName, mimetype) {
+  const token = await driveToken();
+  if (!token) throw new Error('drive_not_connected');
+  const boundary = 'b' + Math.random().toString(36).slice(2);
+  const meta = JSON.stringify({ name: fileName || 'file' });
+  const body = Buffer.concat([
+    Buffer.from('--' + boundary + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' + meta + '\r\n'),
+    Buffer.from('--' + boundary + '\r\nContent-Type: ' + (mimetype || 'application/octet-stream') + '\r\n\r\n'),
+    buffer,
+    Buffer.from('\r\n--' + boundary + '--\r\n')
+  ]);
+  const up = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink,webContentLink', {
+    method: 'POST',
+    headers: { authorization: 'Bearer ' + token, 'content-type': 'multipart/related; boundary=' + boundary },
+    body,
+    signal: AbortSignal.timeout(120000)
+  });
+  const file = await up.json();
+  if (!file.id) throw new Error('drive_upload_failed: ' + JSON.stringify(file).slice(0, 160));
+  await fetch('https://www.googleapis.com/drive/v3/files/' + file.id + '/permissions', {
+    method: 'POST',
+    headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+    body: JSON.stringify({ role: 'reader', type: 'anyone' })
+  });
+  return file.webViewLink || ('https://drive.google.com/file/d/' + file.id + '/view');
+}
+
+app.get('/api/drive/status', auth, async (req, res) => {
+  const row = await store.get(DRIVE_KEY);
+  res.json({ connected: !!(row && row.refresh_token), client_configured: !!GOOGLE_CLIENT_ID, redirect_uri: redirectUri() });
+});
+
 /* فحص رقم بس من غير إرسال أي حاجة */
 app.get('/api/check-number', auth, async (req, res) => {
   const digits = normalizePhone(req.query.phone);
@@ -345,7 +442,7 @@ app.post('/api/new-chat', auth, async (req, res) => {
 });
 
 /* إرسال صورة أو ملف من التطبيق */
-app.post('/api/send-media', auth, express.json({ limit: '30mb' }), async (req, res) => {
+app.post('/api/send-media', auth, express.json({ limit: '140mb' }), async (req, res) => {
   const body = req.body || {};
   const { conv, by, data } = body;
   let fileName = body.fileName, mimetype = body.mimetype, caption = body.caption;
@@ -365,7 +462,13 @@ app.post('/api/send-media', auth, express.json({ limit: '30mb' }), async (req, r
     buffer = shrunk.buffer;
     mimetype = shrunk.mimetype;
     if (/^image\/jpe?g$/i.test(mimetype) && /\.(png|heic|webp)$/i.test(fileName || '')) fileName = String(fileName).replace(/\.[^.]+$/, '.jpg');
-    const url = await uploadMedia(buffer, mimetype, fileName);
+    let url;
+    if (buffer.length > 5 * 1024 * 1024) {
+      try { url = await uploadDrive(buffer, fileName, mimetype); }
+      catch (e) { logger.warn({ err: e.message }, 'drive upload failed, using supabase'); url = await uploadMedia(buffer, mimetype, fileName); }
+    } else {
+      url = await uploadMedia(buffer, mimetype, fileName);
+    }
     const kind = /^image\//i.test(mimetype || '') ? 'image' : (/^video\//i.test(mimetype || '') ? 'video' : 'document');
     const cap = String(caption || '').trim();
     /* بنرفع على تخزين المشروع ونبعت الرابط كرسالة من صندوق الإرسال (في الخلفية) — الطلب بيرد فورًا */
