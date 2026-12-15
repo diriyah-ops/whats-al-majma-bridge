@@ -355,7 +355,11 @@ app.post('/api/send-media', auth, express.json({ limit: '12mb' }), async (req, r
     const url = await uploadMedia(buffer, mimetype, fileName);
     const kind = /^image\//i.test(mimetype || '') ? 'image' : (/^video\//i.test(mimetype || '') ? 'video' : 'document');
     const cap = String(caption || '').trim();
-    await wa.sendMedia(phone, { buffer, mimetype, fileName, caption: cap, kind });
+    /* سقف زمني: لو واتساب ماردش في ٤٥ ثانية نرجع خطأ واضح بدل ما الطلب يعلّق */
+    await Promise.race([
+      wa.sendMedia(phone, { buffer, mimetype, fileName, caption: cap, kind }),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('media_timeout_45s')), 45000))
+    ]);
     const at = nowMs();
     const msgId = 'inbox_msg_' + phone + '_' + at;
     const text = cap || (kind === 'image' ? '[صورة]' : '[ملف] ' + (fileName || ''));
