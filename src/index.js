@@ -7,6 +7,7 @@ import { setDefaultResultOrder } from 'node:dns';
 /* بعض الاستضافات بتحاول IPv6 الأول وده بيعمل ETIMEDOUT مع سيرفرات ميديا واتساب */
 try { setDefaultResultOrder('ipv4first'); } catch (e) {}
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import express from 'express';
 import pino from 'pino';
 import { createClient } from '@supabase/supabase-js';
@@ -73,6 +74,36 @@ async function shrinkImage(buffer, mimetype) {
   }
 }
 const MEDIA_MAX = 100 * 1024 * 1024;
+
+/* كاش في الذاكرة: القوائم والرسايل تترد من الرام بدل ما نسأل Supabase كل طلب */
+const memCache = new Map();
+let cacheGen = 0;
+function cacheBust() { cacheGen++; memCache.clear(); }
+function sendJson(res, obj) {
+  const buf = Buffer.from(JSON.stringify(obj));
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  const ae = String((res.req && res.req.headers['accept-encoding']) || '');
+  if (/\bgzip\b/.test(ae) && buf.length > 512) {
+    res.setHeader('content-encoding', 'gzip');
+    res.setHeader('vary', 'accept-encoding');
+    return res.end(zlib.gzipSync(buf));
+  }
+  return res.end(buf);
+}
+async function cachedJson(res, key, ttlMs, producer) {
+  const k = cacheGen + ':' + key;
+  const now = Date.now();
+  const hit = memCache.get(k);
+  if (hit && now - hit.t < ttlMs) {
+    res.setHeader('x-cache', 'hit');
+    return sendJson(res, hit.body);
+  }
+  const body = await producer();
+  memCache.set(k, { t: now, body });
+  if (memCache.size > 400) { for (const [kk, vv] of memCache) if (now - vv.t > 60000) memCache.delete(kk); }
+  res.setHeader('x-cache', 'miss');
+  return sendJson(res, body);
+}
 
 /* روابط خاصة: الملفات مش عامة، والرابط موقّع وبينتهي (٧ أيام لكل توقيع) */
 const LINK_SECRET = process.env.LINK_SECRET || STAFF_TOKEN;
@@ -214,7 +245,7 @@ async function searchAll(q) {
 const wa = createWa({
   store,
   logger,
-  onIncoming: (m) => saveIncoming(m).catch((e) => logger.error({ err: e.message }, 'saveIncoming failed'))
+  onIncoming: (m) => saveIncoming(m).then(() => cacheBust()).catch((e) => logger.error({ err: e.message }, 'saveIncoming failed'))
 });
 
 async function flushOutbox() {
@@ -272,20 +303,24 @@ app.post('/api/pairing/restart', auth, async (req, res) => {
 app.post('/api/logout', auth, async (req, res) => { await wa.logout(); res.json({ ok: true }); });
 
 app.get('/api/conversations', auth, async (req, res) => {
-  try { res.json({ conversations: await listConversations() }); } catch (e) { res.status(500).json({ error: e.message }); }
+  try {
+    res.setHeader('cache-control', 'private, max-age=5');
+    await cachedJson(res, 'convs', 5000, async () => ({ conversations: await listConversations() }));
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 app.get('/api/messages', auth, async (req, res) => {
   const conv = String(req.query.conv || '');
   if (!conv.startsWith('inbox_conv_')) return res.status(400).json({ error: 'bad_conv' });
   try {
-    const out = await listMessages(conv, { limit: req.query.limit, before: String(req.query.before || '') });
-    res.json(out);
+    res.setHeader('cache-control', 'private, max-age=5');
+    const key = 'msgs:' + conv + ':' + String(req.query.limit || '') + ':' + String(req.query.before || '');
+    await cachedJson(res, key, 5000, () => listMessages(conv, { limit: req.query.limit, before: String(req.query.before || '') }));
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 app.post('/api/read', auth, async (req, res) => {
   const conv = String((req.body && req.body.conv) || '');
   if (!conv.startsWith('inbox_conv_')) return res.status(400).json({ error: 'bad_conv' });
-  try { res.json({ ok: await markRead(conv) }); } catch (e) { res.status(500).json({ error: e.message }); }
+  try { cacheBust(); res.json({ ok: await markRead(conv) }); } catch (e) { res.status(500).json({ error: e.message }); }
 });
 app.get('/api/search', auth, async (req, res) => {
   try { res.json(await searchAll(req.query.q)); } catch (e) { res.status(500).json({ error: e.message }); }
@@ -522,6 +557,7 @@ app.post('/api/send-media', auth, express.json({ limit: '140mb' }), async (req, 
       outboxAdd(msgId),
       store.put(conv, { ...(convRow || {}), status: 'replied', lastText: cap || (kind === 'image' ? '[صورة]' : '[ملف] ' + (fileName || '')), lastAt: at, repliedBy: String(by || ''), repliedAt: at, unread: 0 })
     ]);
+    cacheBust();
     logger.info({ conv, kind, size: buffer.length, link }, 'media stored, link queued');
     return res.json({ ok: true, id: msgId, url: link });
   } catch (e) {
@@ -535,6 +571,7 @@ app.post('/api/reply', auth, async (req, res) => {
   if (!conv || !text || !String(text).trim()) return res.status(400).json({ error: 'bad_request' });
   try {
     const id = await addReply({ convId: conv, text: String(text).trim(), by: String(by || '') });
+    cacheBust();
     /* نرد فورًا والتطبيق يعرض الرسالة، والإرسال لواتساب يكمّل في الخلفية */
     res.json({ ok: true, id });
     flushOutbox().catch((e) => logger.warn({ err: e.message }, 'flush after reply failed'));
