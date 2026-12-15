@@ -35,6 +35,17 @@ const MEDIA_BUCKET = 'inbox-media';
 const MAX_DIM = 1280;
 const JPEG_QUALITY = 80;
 
+/* رفع على استضافة مجانية عامة كمسار بديل لما ميديا واتساب تفشل (اختيار أستاذ رجب) */
+async function uploadCatbox(buffer, fileName, mimetype) {
+  const fd = new FormData();
+  fd.append('reqtype', 'fileupload');
+  fd.append('fileToUpload', new Blob([buffer], { type: mimetype || 'application/octet-stream' }), fileName || 'file');
+  const r = await fetch('https://catbox.moe/user/api.php', { method: 'POST', body: fd, signal: AbortSignal.timeout(30000) });
+  const t = (await r.text()).trim();
+  if (!/^https?:\/\//.test(t)) throw new Error('catbox_failed: ' + t.slice(0, 100));
+  return t;
+}
+
 /* تصغير الصور قبل الرفع: أسرع وأخف وبيقلل فشل الرفع */
 async function shrinkImage(buffer, mimetype) {
   if (!/^image\//i.test(mimetype || '')) return { buffer, mimetype };
@@ -347,6 +358,8 @@ app.post('/api/send-media', auth, express.json({ limit: '12mb' }), async (req, r
   const convRow = await store.get(conv);
   const phone = (convRow && convRow.phone) || conv.replace('inbox_conv_', '');
   if (!phone) return res.status(400).json({ error: 'bad_conv' });
+  let mediaLink = '';
+  let usedFallback = false;
   try {
     const shrunk = await shrinkImage(buffer, mimetype);
     buffer = shrunk.buffer;
@@ -355,17 +368,26 @@ app.post('/api/send-media', auth, express.json({ limit: '12mb' }), async (req, r
     const url = await uploadMedia(buffer, mimetype, fileName);
     const kind = /^image\//i.test(mimetype || '') ? 'image' : (/^video\//i.test(mimetype || '') ? 'video' : 'document');
     const cap = String(caption || '').trim();
-    /* سقف زمني: لو واتساب ماردش في ٤٥ ثانية نرجع خطأ واضح بدل ما الطلب يعلّق */
-    await Promise.race([
-      wa.sendMedia(phone, { buffer, mimetype, fileName, caption: cap, kind }),
-      new Promise((_, rej) => setTimeout(() => rej(new Error('media_timeout_45s')), 45000))
-    ]);
+    /* ميديا واتساب بسقف ٤٥ ثانية، ولو فشلت: رابط عام + رسالة نصية */
+    try {
+      await Promise.race([
+        wa.sendMedia(phone, { buffer, mimetype, fileName, caption: cap, kind }),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('media_timeout_45s')), 45000))
+      ]);
+    } catch (mediaErr) {
+      logger.warn({ err: mediaErr.message, conv }, 'whatsapp media failed - falling back to public link');
+      const link = await uploadCatbox(buffer, fileName, mimetype);
+      await wa.sendText(phone, (cap ? cap + '\n' : '') + link);
+      usedFallback = true;
+      mediaLink = link;
+      logger.info({ conv, link }, 'media sent as link');
+    }
     const at = nowMs();
     const msgId = 'inbox_msg_' + phone + '_' + at;
     const text = cap || (kind === 'image' ? '[صورة]' : '[ملف] ' + (fileName || ''));
     await store.put(msgId, {
       conv, dir: 'out', text, at, by: String(by || ''), ch: 'whatsapp', sent: true,
-      media: { url, mimetype: mimetype || '', fileName: fileName || '', kind, size: buffer.length }
+      media: { url: mediaLink || url, mimetype: mimetype || '', fileName: fileName || '', kind, size: buffer.length, viaLink: usedFallback }
     });
     await store.put(conv, { ...(convRow || {}), status: 'replied', lastText: text, lastAt: at, repliedBy: String(by || ''), repliedAt: at, unread: 0 });
     logger.info({ conv, kind, size: buffer.length }, 'media sent');
