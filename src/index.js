@@ -333,7 +333,9 @@ app.post('/api/new-chat', auth, async (req, res) => {
 
 /* إرسال صورة أو ملف من التطبيق */
 app.post('/api/send-media', auth, express.json({ limit: '12mb' }), async (req, res) => {
-  const { conv, by, fileName, mimetype, data, caption } = req.body || {};
+  const body = req.body || {};
+  const { conv, by, data } = body;
+  let fileName = body.fileName, mimetype = body.mimetype, caption = body.caption;
   if (!conv || !data) return res.status(400).json({ error: 'bad_request' });
   let buffer;
   try { buffer = Buffer.from(String(data).replace(/^data:[^,]*,/, ''), 'base64'); }
