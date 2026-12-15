@@ -1,0 +1,183 @@
+/**
+ * WhatsApp connection (linked device) for the complex number.
+ * QR is exposed through the API; the session lives in Supabase.
+ */
+import * as baileys from 'baileys';
+import { useSupabaseAuthState } from './supabase-auth-state.js';
+
+const makeWASocket = baileys.default || baileys.makeWASocket;
+const { DisconnectReason, fetchLatestBaileysVersion, makeCacheableSignalKeyStore, Browsers } = baileys;
+
+const norm = (s) => String(s || '').replace(/[^0-9]/g, '');
+
+export function createWa({ supabase, logger, onIncoming }) {
+  const PAIR_PHONE = (process.env.WA_PHONE || '').replace(/[^0-9]/g, '');
+
+  const state = {
+    sock: null,
+    status: 'starting',      // starting | pairing | qr | connected | disconnected | logged_out
+    qrDataUrl: '',
+    qrAt: 0,
+    pairCode: '',
+    pairAt: 0,
+    me: '',
+    lastError: '',
+    startedAt: Date.now()
+  };
+
+  let auth = null;
+  let reconnectTimer = null;
+  let stopped = false;
+
+  async function connect() {
+    if (stopped) return;
+    auth = await useSupabaseAuthState(supabase, logger);
+    let version;
+    try { ({ version } = await fetchLatestBaileysVersion()); } catch { version = undefined; }
+
+    const sock = makeWASocket({
+      version,
+      auth: { creds: auth.state.creds, keys: makeCacheableSignalKeyStore(auth.state.keys, logger) },
+      logger,
+      printQRInTerminal: false,
+      browser: Browsers ? Browsers.macOS('Desktop') : ['Al-Majma', 'Chrome', '1.0'],
+      markOnline: false,
+      syncFullHistory: false,
+      generateHighQualityLinkPreview: false
+    });
+    state.sock = sock;
+
+    sock.ev.on('creds.update', auth.saveCreds);
+
+    // ربط بكود من الموبايل بدل مسح QR
+    let pairRequested = false;
+    const askPairingCode = async (attempt = 1) => {
+      if (pairRequested) return;
+      pairRequested = true;
+      try {
+        const raw = await sock.requestPairingCode(PAIR_PHONE);
+        state.pairCode = String(raw || '').replace(/[^0-9A-Z]/gi, '').replace(/(.{4})(.{4})/, '$1-$2');
+        state.pairAt = Date.now();
+        state.status = 'pairing';
+        logger.info({ code: state.pairCode }, 'pairing code issued');
+      } catch (e) {
+        pairRequested = false;
+        logger.error({ err: e.message, attempt }, 'requestPairingCode failed');
+        if (attempt < 3) setTimeout(() => askPairingCode(attempt + 1), 4000);
+      }
+    };
+
+    sock.ev.on('connection.update', async (u) => {
+      const { connection, lastDisconnect, qr } = u;
+      if (qr) {
+        const QRCode = (await import('qrcode')).default;
+        state.qrDataUrl = await QRCode.toDataURL(qr, { margin: 1, width: 320 });
+        state.qrAt = Date.now();
+        if (state.status !== 'pairing') state.status = 'qr';
+        if (PAIR_PHONE) askPairingCode();   // الكود يطلب بعد ما الاتصال يبقى جاهز
+      }
+      if (connection === 'open') {
+        state.status = 'connected';
+        state.qrDataUrl = '';
+        state.pairCode = '';
+        state.me = norm(sock.user && sock.user.id);
+        state.lastError = '';
+        logger.info({ me: state.me }, 'whatsapp connected');
+      }
+      if (connection === 'close') {
+        const code = lastDisconnect && lastDisconnect.error && lastDisconnect.error.output && lastDisconnect.error.output.statusCode;
+        state.status = 'disconnected';
+        state.lastError = String(code || (lastDisconnect && lastDisconnect.error && lastDisconnect.error.message) || '');
+        if (code === DisconnectReason.loggedOut || code === 401) {
+          state.status = 'logged_out';
+          await auth.clear();
+          logger.warn('whatsapp logged out — session cleared');
+          return;
+        }
+        if (!stopped) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = setTimeout(() => { connect().catch((e) => logger.error({ err: e.message }, 'reconnect failed')); }, 3000);
+        }
+      }
+    });
+
+    sock.ev.on('messages.upsert', async ({ messages, type }) => {
+      if (type !== 'notify') return;
+      for (const m of messages || []) {
+        try {
+          if (!m.message || m.key.fromMe) continue;
+          const jid = m.key.remoteJid || '';
+          if (jid.endsWith('@g.us') || jid === 'status@broadcast') continue;
+          const text = extractText(m.message);
+          if (!text) continue;
+          await onIncoming({
+            phone: norm(jid.split('@')[0]),
+            name: (m.pushName || '').trim(),
+            text,
+            at: Number(m.messageTimestamp || Date.now() / 1000) * 1000,
+            id: m.key.id
+          });
+        } catch (e) {
+          logger.error({ err: e.message }, 'incoming message failed');
+        }
+      }
+    });
+  }
+
+  function extractText(msg) {
+    if (!msg) return '';
+    if (msg.conversation) return msg.conversation;
+    if (msg.extendedTextMessage && msg.extendedTextMessage.text) return msg.extendedTextMessage.text;
+    const media = msg.imageMessage || msg.videoMessage || msg.documentMessage || msg.audioMessage;
+    if (media) return media.caption || '[مرفق]';
+    if (msg.buttonsResponseMessage) return msg.buttonsResponseMessage.selectedDisplayText || '';
+    if (msg.listResponseMessage) return msg.listResponseMessage.title || '';
+    if (msg.reactionMessage) return '';
+    return '';
+  }
+
+  async function sendText(phone, text) {
+    if (!state.sock || state.status !== 'connected') throw new Error('whatsapp_not_connected');
+    const jid = norm(phone) + '@s.whatsapp.net';
+    return state.sock.sendMessage(jid, { text });
+  }
+
+  async function logout() {
+    try { if (state.sock) await state.sock.logout(); } catch (e) { logger.warn({ err: e.message }, 'logout call failed'); }
+    if (auth) await auth.clear();
+    state.status = 'logged_out';
+    state.me = '';
+    state.qrDataUrl = '';
+    stopped = true;
+    try { if (state.sock) state.sock.end(undefined); } catch {}
+    stopped = false;
+    setTimeout(() => { connect().catch(() => {}); }, 500);
+  }
+
+  function snapshot() {
+    return {
+      status: state.status,
+      connected: state.status === 'connected',
+      number: state.me,
+      qr: state.qrDataUrl,
+      qrAt: state.qrAt,
+      pairCode: state.pairCode,
+      pairAt: state.pairAt,
+      pairPhone: PAIR_PHONE,
+      error: state.lastError,
+      uptimeSec: Math.round((Date.now() - state.startedAt) / 1000)
+    };
+  }
+
+  connect().catch((e) => { logger.error({ err: e.message }, 'initial connect failed'); state.status = 'disconnected'; state.lastError = e.message; });
+
+  async function requestNewPairingCode() {
+    try { if (state.sock) state.sock.end(undefined); } catch {}
+    state.status = 'starting';
+    state.pairCode = '';
+    await connect();
+    return snapshot();
+  }
+
+  return { snapshot, sendText, logout, connect, requestNewPairingCode };
+}
