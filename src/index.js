@@ -368,34 +368,22 @@ app.post('/api/send-media', auth, express.json({ limit: '12mb' }), async (req, r
     const url = await uploadMedia(buffer, mimetype, fileName);
     const kind = /^image\//i.test(mimetype || '') ? 'image' : (/^video\//i.test(mimetype || '') ? 'video' : 'document');
     const cap = String(caption || '').trim();
-    /* ميديا واتساب بسقف ٤٥ ثانية، ولو فشلت: رابط عام + رسالة نصية */
-    try {
-      await Promise.race([
-        wa.sendMedia(phone, { buffer, mimetype, fileName, caption: cap, kind }),
-        new Promise((_, rej) => setTimeout(() => rej(new Error('media_timeout_45s')), 45000))
-      ]);
-    } catch (mediaErr) {
-      logger.warn({ err: mediaErr.message, conv }, 'whatsapp media failed - falling back to public link');
-      /* نفس تخزين المشروع (Supabase Storage) — الرابط اترفع فوق خلاص */
-      const link = url;
-      await wa.sendText(phone, (cap ? cap + '\n' : '') + link);
-      usedFallback = true;
-      mediaLink = link;
-      logger.info({ conv, link }, 'media sent as link');
-    }
+    /* بنرفع على تخزين المشروع ونبعت الرابط كرسالة من صندوق الإرسال (في الخلفية) — الطلب بيرد فورًا */
+    const link = url;
+    const msgText = ((cap ? cap + '\n' : '') + link).trim();
     const at = nowMs();
     const msgId = 'inbox_msg_' + phone + '_' + at;
-    const text = cap || (kind === 'image' ? '[صورة]' : '[ملف] ' + (fileName || ''));
-    await store.put(msgId, {
-      conv, dir: 'out', text, at, by: String(by || ''), ch: 'whatsapp', sent: true,
-      media: { url: mediaLink || url, mimetype: mimetype || '', fileName: fileName || '', kind, size: buffer.length, viaLink: usedFallback }
-    });
-    await store.put(conv, { ...(convRow || {}), status: 'replied', lastText: text, lastAt: at, repliedBy: String(by || ''), repliedAt: at, unread: 0 });
-    logger.info({ conv, kind, size: buffer.length }, 'media sent');
-    res.json({ ok: true, id: msgId, url });
+    const media = { url: link, mimetype: mimetype || '', fileName: fileName || '', kind, size: buffer.length };
+    await Promise.all([
+      store.put(msgId, { conv, dir: 'out', text: msgText, at, by: String(by || ''), ch: 'whatsapp', sent: false, media }),
+      outboxAdd(msgId),
+      store.put(conv, { ...(convRow || {}), status: 'replied', lastText: cap || (kind === 'image' ? '[صورة]' : '[ملف] ' + (fileName || '')), lastAt: at, repliedBy: String(by || ''), repliedAt: at, unread: 0 })
+    ]);
+    logger.info({ conv, kind, size: buffer.length, link }, 'media stored, link queued');
+    return res.json({ ok: true, id: msgId, url: link });
   } catch (e) {
     logger.warn({ err: e.message, conv }, 'media send failed');
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
