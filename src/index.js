@@ -7,6 +7,7 @@ import express from 'express';
 import pino from 'pino';
 import { createClient } from '@supabase/supabase-js';
 import { createWa } from './wa.js';
+import { makeStore } from './store.js';
 
 const {
   SUPABASE_URL,
@@ -22,87 +23,84 @@ if (!STAFF_TOKEN) { console.error('STAFF_TOKEN missing'); process.exit(1); }
 
 const logger = pino({ level: process.env.LOG_LEVEL || 'info' });
 const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, { auth: { persistSession: false } });
+const store = makeStore(supabase, logger);
 const nowMs = () => Date.now();
 
 /* ---------------- inbox storage ---------------- */
 
 async function saveIncoming({ phone, name, text, at }) {
   const convId = 'inbox_conv_' + phone;
-  const { data: existing } = await supabase.from('inbox_conversations').select('*').eq('id', convId).maybeSingle();
-  const row = {
-    id: convId,
-    name: (existing && existing.name) || name || phone,
+  const existing = await store.get(convId);
+  const d = existing || {};
+  await store.put(convId, {
+    name: d.name || name || phone,
     phone,
     ch: 'whatsapp',
     status: 'new',
-    last_text: text,
-    last_at: at,
-    replied_by: (existing && existing.replied_by) || '',
-    replied_at: (existing && existing.replied_at) || 0,
-    created_at: (existing && existing.created_at) || at
-  };
-  const { error: cErr } = await supabase.from('inbox_conversations').upsert(row, { onConflict: 'id' });
-  if (cErr) logger.error({ err: cErr.message }, 'conversation upsert failed');
-
-  const msgId = 'inbox_msg_' + convId.replace('inbox_conv_', '') + '_' + at;
-  const { error: mErr } = await supabase.from('inbox_messages').upsert({
-    id: msgId, conv: convId, dir: 'in', text, at, by: '', ch: 'whatsapp', sent: true, sent_at: at
-  }, { onConflict: 'id' });
-  if (mErr) logger.error({ err: mErr.message }, 'incoming message insert failed');
+    lastText: text,
+    lastAt: at,
+    repliedBy: d.repliedBy || '',
+    repliedAt: d.repliedAt || 0,
+    createdAt: d.createdAt || at
+  });
+  await store.put('inbox_msg_' + phone + '_' + at, { conv: convId, dir: 'in', text, at, by: '', ch: 'whatsapp', sent: true });
   logger.info({ phone, chars: text.length }, 'incoming saved');
 }
 
 async function listConversations() {
-  const { data, error } = await supabase.from('inbox_conversations').select('*').order('last_at', { ascending: false }).limit(200);
-  if (error) throw new Error(error.message);
-  return (data || []).map((r) => ({
-    id: r.id, name: r.name || r.phone, phone: r.phone, ch: r.ch || 'whatsapp', status: r.status || 'new',
-    lastText: r.last_text || '', lastAt: Number(r.last_at) || 0, repliedBy: r.replied_by || '',
-    repliedAt: Number(r.replied_at) || 0, createdAt: Number(r.created_at) || 0
-  }));
+  const rows = await store.list('inbox_conv_');
+  return rows.map((r) => ({
+    id: r.id, name: (r.data && r.data.name) || (r.data && r.data.phone) || '', phone: (r.data && r.data.phone) || '',
+    ch: 'whatsapp', status: (r.data && r.data.status) || 'new', lastText: (r.data && r.data.lastText) || '',
+    lastAt: Number((r.data && r.data.lastAt) || 0), repliedBy: (r.data && r.data.repliedBy) || '',
+    repliedAt: Number((r.data && r.data.repliedAt) || 0), createdAt: Number((r.data && r.data.createdAt) || 0)
+  })).sort((a, b) => b.lastAt - a.lastAt);
 }
 
 async function listMessages(convId) {
-  const { data, error } = await supabase.from('inbox_messages').select('*').eq('conv', convId).order('at', { ascending: true }).limit(500);
-  if (error) throw new Error(error.message);
-  return (data || []).map((r) => ({ id: r.id, conv: r.conv, dir: r.dir, text: r.text, at: Number(r.at) || 0, by: r.by || '', ch: r.ch || 'whatsapp' }));
+  const rows = await store.list('inbox_msg_', { conv: convId });
+  return rows.map((r) => ({
+    id: r.id, conv: r.data.conv, dir: r.data.dir, text: r.data.text, at: Number(r.data.at) || 0,
+    by: r.data.by || '', ch: 'whatsapp'
+  })).sort((a, b) => a.at - b.at);
 }
 
 async function addReply({ convId, text, by }) {
   const at = nowMs();
-  const msgId = 'inbox_msg_' + convId.replace('inbox_conv_', '') + '_' + at;
-  const { error } = await supabase.from('inbox_messages').insert({
-    id: msgId, conv: convId, dir: 'out', text, at, by, ch: 'whatsapp', sent: false
-  });
-  if (error) throw new Error(error.message);
-  const { error: cErr } = await supabase.from('inbox_conversations').update({
-    status: 'replied', last_text: text, last_at: at, replied_by: by, replied_at: at
-  }).eq('id', convId);
-  if (cErr) logger.error({ err: cErr.message }, 'conversation status update failed');
+  const phone = convId.replace('inbox_conv_', '');
+  const msgId = 'inbox_msg_' + phone + '_' + at;
+  await store.put(msgId, { conv: convId, dir: 'out', text, at, by, ch: 'whatsapp', sent: false });
+  const conv = await store.get(convId);
+  await store.put(convId, { ...(conv || {}), status: 'replied', lastText: text, lastAt: at, repliedBy: by, repliedAt: at });
   return msgId;
 }
 
 /* ---------------- whatsapp ---------------- */
 
 const wa = createWa({
-  supabase,
+  store,
   logger,
   onIncoming: (m) => saveIncoming(m).catch((e) => logger.error({ err: e.message }, 'saveIncoming failed'))
 });
 
 async function flushOutbox() {
-  const { data, error } = await supabase.from('inbox_messages').select('*').eq('dir', 'out').eq('sent', false).order('at').limit(20);
+  const { data, error } = await supabase.from('sl_records').select('id,data')
+    .like('id', 'inbox_msg_%')
+    .eq('data->>dir', 'out')
+    .or('data->>sent.is.null,data->>sent.eq.false')
+    .limit(20);
   if (error) { logger.error({ err: error.message }, 'outbox read failed'); return; }
-  for (const row of data || []) {
-    const { data: conv } = await supabase.from('inbox_conversations').select('phone').eq('id', row.conv).maybeSingle();
+  const rows = (data || []).map((r) => ({ id: r.id, data: r.data }));
+  for (const row of rows) {
+    const conv = await store.get(row.data.conv);
     const phone = conv && conv.phone;
     if (!phone) continue;
     try {
-      await wa.sendText(phone, row.text);
-      await supabase.from('inbox_messages').update({ sent: true, sent_at: nowMs() }).eq('id', row.id);
-      logger.info({ conv: row.conv }, 'reply sent');
+      await wa.sendText(phone, row.data.text);
+      await store.put(row.id, { ...row.data, sent: true, sentAt: nowMs() });
+      logger.info({ conv: row.data.conv }, 'reply sent');
     } catch (e) {
-      logger.warn({ err: e.message, conv: row.conv }, 'reply send failed — will retry');
+      logger.warn({ err: e.message, conv: row.data.conv }, 'reply send failed — will retry');
     }
   }
 }

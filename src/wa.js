@@ -3,14 +3,14 @@
  * QR is exposed through the API; the session lives in Supabase.
  */
 import * as baileys from 'baileys';
-import { useSupabaseAuthState } from './supabase-auth-state.js';
+import { useStoreAuthState } from './supabase-auth-state.js';
 
 const makeWASocket = baileys.default || baileys.makeWASocket;
 const { DisconnectReason, fetchLatestBaileysVersion, makeCacheableSignalKeyStore, Browsers } = baileys;
 
 const norm = (s) => String(s || '').replace(/[^0-9]/g, '');
 
-export function createWa({ supabase, logger, onIncoming }) {
+export function createWa({ store, logger, onIncoming }) {
   const PAIR_PHONE = (process.env.WA_PHONE || '').replace(/[^0-9]/g, '');
 
   const state = {
@@ -31,7 +31,7 @@ export function createWa({ supabase, logger, onIncoming }) {
 
   async function connect() {
     if (stopped) return;
-    auth = await useSupabaseAuthState(supabase, logger);
+    auth = await useStoreAuthState(store, logger);
     let version;
     try { ({ version } = await fetchLatestBaileysVersion()); } catch { version = undefined; }
 
