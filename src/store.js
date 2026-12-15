@@ -21,10 +21,14 @@ export function makeStore(supabase, logger) {
     const { error } = await supabase.from(TABLE).delete().eq('id', id);
     if (error) logger.error({ err: error.message, id }, 'delete failed');
   }
-  async function list(prefix, filters = {}) {
+  async function list(prefix, filters = {}, opts = {}) {
+    const limit = Math.min(Math.max(Number(opts.limit) || 500, 1), 1000);
     let q = supabase.from(TABLE).select('id,data').like('id', prefix + '%');
     for (const [k, v] of Object.entries(filters)) q = q.eq(`data->>${k}`, v);
-    const { data, error } = await q.limit(500);
+    if (opts.order) q = q.order('id', { ascending: opts.order === 'asc' });
+    if (opts.lt) q = q.lt('id', opts.lt);
+    if (opts.gt) q = q.gt('id', opts.gt);
+    const { data, error } = await q.limit(limit);
     if (error) { logger.error({ err: error.message, prefix }, 'list failed'); return []; }
     return data || [];
   }

@@ -37,11 +37,12 @@ async function saveIncoming({ phone, name, text, at, lid }) {
     phone,
     lid: lid || d.lid || '',
     ch: 'whatsapp',
-    status: 'new',
+    status: d.status === 'replied' ? 'replied' : 'new',
     lastText: text,
     lastAt: at,
     repliedBy: d.repliedBy || '',
     repliedAt: d.repliedAt || 0,
+    unread: (Number(d.unread) || 0) + 1,
     createdAt: d.createdAt || at
   });
   await store.put('inbox_msg_' + phone + '_' + at, { conv: convId, dir: 'in', text, at, by: '', ch: 'whatsapp', sent: true });
@@ -53,17 +54,37 @@ async function listConversations() {
   return rows.map((r) => ({
     id: r.id, name: (r.data && r.data.name) || (r.data && r.data.phone) || '', phone: (r.data && r.data.phone) || '',
     ch: 'whatsapp', status: (r.data && r.data.status) || 'new', lastText: (r.data && r.data.lastText) || '',
+    unread: Number((r.data && r.data.unread) || 0),
     lastAt: Number((r.data && r.data.lastAt) || 0), repliedBy: (r.data && r.data.repliedBy) || '',
     repliedAt: Number((r.data && r.data.repliedAt) || 0), createdAt: Number((r.data && r.data.createdAt) || 0)
   })).sort((a, b) => b.lastAt - a.lastAt);
 }
 
-async function listMessages(convId) {
-  const rows = await store.list('inbox_msg_', { conv: convId });
-  return rows.map((r) => ({
-    id: r.id, conv: r.data.conv, dir: r.data.dir, text: r.data.text, at: Number(r.data.at) || 0,
-    by: r.data.by || '', ch: 'whatsapp'
-  })).sort((a, b) => a.at - b.at);
+const mapMsg = (r) => ({
+  id: r.id, conv: r.data.conv, dir: r.data.dir, text: r.data.text, at: Number(r.data.at) || 0,
+  by: r.data.by || '', ch: 'whatsapp', sent: r.data.sent !== false
+});
+
+/* آخر N رسالة بس — بالمعرّف (مفتاح أساسي) مش بفلترة jsonb، فبتفضل سريعة مع آلاف الرسايل */
+async function listMessages(convId, { limit = 50, before = '' } = {}) {
+  const phone = convId.replace('inbox_conv_', '');
+  const take = Math.min(Math.max(Number(limit) || 50, 1), 200);
+  const rows = await store.list('inbox_msg_' + phone + '_', {}, { order: 'desc', limit: take, lt: before || undefined });
+  return { messages: rows.map(mapMsg).sort((a, b) => a.at - b.at), hasMore: rows.length === take };
+}
+
+const OUTBOX = 'inbox_outbox_pending';
+
+async function outboxAdd(id) {
+  const cur = (await store.get(OUTBOX)) || { ids: [] };
+  const ids = Array.isArray(cur.ids) ? cur.ids : [];
+  if (!ids.includes(id)) ids.push(id);
+  await store.put(OUTBOX, { ids: ids.slice(-200) });
+}
+async function outboxRemove(id) {
+  const cur = (await store.get(OUTBOX)) || { ids: [] };
+  const ids = (Array.isArray(cur.ids) ? cur.ids : []).filter((x) => x !== id);
+  await store.put(OUTBOX, { ids });
 }
 
 async function addReply({ convId, text, by }) {
@@ -71,9 +92,43 @@ async function addReply({ convId, text, by }) {
   const phone = convId.replace('inbox_conv_', '');
   const msgId = 'inbox_msg_' + phone + '_' + at;
   await store.put(msgId, { conv: convId, dir: 'out', text, at, by, ch: 'whatsapp', sent: false });
+  await outboxAdd(msgId);
   const conv = await store.get(convId);
-  await store.put(convId, { ...(conv || {}), status: 'replied', lastText: text, lastAt: at, repliedBy: by, repliedAt: at });
+  await store.put(convId, { ...(conv || {}), status: 'replied', lastText: text, lastAt: at, repliedBy: by, repliedAt: at, unread: 0 });
   return msgId;
+}
+
+async function markRead(convId) {
+  const conv = await store.get(convId);
+  if (!conv) return false;
+  await store.put(convId, { ...conv, unread: 0 });
+  return true;
+}
+
+/* بحث على السيرفر: بالاسم أو الرقم أو نص الرسالة */
+async function searchAll(q) {
+  const needle = String(q || '').trim();
+  if (!needle) return { conversations: [], messages: [] };
+  const like = '%' + needle.replace(/[%_]/g, '') + '%';
+  const { data: convs, error: e1 } = await supabase.from('sl_records').select('id,data')
+    .like('id', 'inbox_conv_%')
+    .or(`data->>name.ilike.${like},data->>phone.ilike.${like},data->>lastText.ilike.${like}`)
+    .limit(30);
+  if (e1) logger.error({ err: e1.message }, 'search convs failed');
+  const { data: msgs, error: e2 } = await supabase.from('sl_records').select('id,data')
+    .like('id', 'inbox_msg_%')
+    .ilike('data->>text', like)
+    .order('id', { ascending: false })
+    .limit(50);
+  if (e2) logger.error({ err: e2.message }, 'search msgs failed');
+  return {
+    conversations: (convs || []).map((r) => ({
+      id: r.id, name: (r.data && r.data.name) || '', phone: (r.data && r.data.phone) || '',
+      lastText: (r.data && r.data.lastText) || '', lastAt: Number((r.data && r.data.lastAt) || 0),
+      unread: Number((r.data && r.data.unread) || 0)
+    })),
+    messages: (msgs || []).map((r) => ({ id: r.id, conv: r.data.conv, text: r.data.text, at: Number(r.data.at) || 0, dir: r.data.dir, by: r.data.by || '' }))
+  };
 }
 
 /* ---------------- whatsapp ---------------- */
@@ -85,23 +140,21 @@ const wa = createWa({
 });
 
 async function flushOutbox() {
-  const { data, error } = await supabase.from('sl_records').select('id,data')
-    .like('id', 'inbox_msg_%')
-    .eq('data->>dir', 'out')
-    .or('data->>sent.is.null,data->>sent.eq.false')
-    .limit(20);
-  if (error) { logger.error({ err: error.message }, 'outbox read failed'); return; }
-  const rows = (data || []).map((r) => ({ id: r.id, data: r.data }));
-  for (const row of rows) {
-    const conv = await store.get(row.data.conv);
+  const box = (await store.get(OUTBOX)) || { ids: [] };
+  const ids = (Array.isArray(box.ids) ? box.ids : []).slice(0, 20);
+  for (const id of ids) {
+    const data = await store.get(id);
+    if (!data || data.sent) { await outboxRemove(id); continue; }
+    const conv = await store.get(data.conv);
     const phone = conv && conv.phone;
-    if (!phone) continue;
+    if (!phone) { await outboxRemove(id); continue; }
     try {
-      await wa.sendText(phone, row.data.text);
-      await store.put(row.id, { ...row.data, sent: true, sentAt: nowMs() });
-      logger.info({ conv: row.data.conv }, 'reply sent');
+      await wa.sendText(phone, data.text);
+      await store.put(id, { ...data, sent: true, sentAt: nowMs() });
+      await outboxRemove(id);
+      logger.info({ conv: data.conv }, 'reply sent');
     } catch (e) {
-      logger.warn({ err: e.message, conv: row.data.conv }, 'reply send failed — will retry');
+      logger.warn({ err: e.message, conv: data.conv }, 'reply send failed — will retry');
     }
   }
 }
@@ -143,7 +196,28 @@ app.get('/api/conversations', auth, async (req, res) => {
 app.get('/api/messages', auth, async (req, res) => {
   const conv = String(req.query.conv || '');
   if (!conv.startsWith('inbox_conv_')) return res.status(400).json({ error: 'bad_conv' });
-  try { res.json({ messages: await listMessages(conv) }); } catch (e) { res.status(500).json({ error: e.message }); }
+  try {
+    const out = await listMessages(conv, { limit: req.query.limit, before: String(req.query.before || '') });
+    res.json(out);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.post('/api/read', auth, async (req, res) => {
+  const conv = String((req.body && req.body.conv) || '');
+  if (!conv.startsWith('inbox_conv_')) return res.status(400).json({ error: 'bad_conv' });
+  try { res.json({ ok: await markRead(conv) }); } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.get('/api/search', auth, async (req, res) => {
+  try { res.json(await searchAll(req.query.q)); } catch (e) { res.status(500).json({ error: e.message }); }
+});
+/* تحديث دوري: الجديد بس من وقت معيّن (delta) بدل إعادة تحميل القائمة */
+app.get('/api/updates', auth, async (req, res) => {
+  const since = Number(req.query.since) || 0;
+  try {
+    const convs = await listConversations();
+    const changed = since ? convs.filter((c) => c.lastAt > since) : convs;
+    const unread = convs.reduce((n, c) => n + (c.unread || 0), 0);
+    res.json({ serverTime: nowMs(), changed, unread, total: convs.length });
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 app.post('/api/reply', auth, async (req, res) => {
   const { conv, text, by } = req.body || {};
