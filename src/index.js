@@ -376,7 +376,8 @@ app.post('/api/send-media', auth, express.json({ limit: '12mb' }), async (req, r
       ]);
     } catch (mediaErr) {
       logger.warn({ err: mediaErr.message, conv }, 'whatsapp media failed - falling back to public link');
-      const link = await uploadCatbox(buffer, fileName, mimetype);
+      /* نفس تخزين المشروع (Supabase Storage) — الرابط اترفع فوق خلاص */
+      const link = url;
       await wa.sendText(phone, (cap ? cap + '\n' : '') + link);
       usedFallback = true;
       mediaLink = link;
