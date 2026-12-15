@@ -40,7 +40,7 @@ export function createWa({ store, logger, onIncoming }) {
       auth: { creds: auth.state.creds, keys: makeCacheableSignalKeyStore(auth.state.keys, logger) },
       logger,
       printQRInTerminal: false,
-      browser: Browsers ? Browsers.macOS('Desktop') : ['Al-Majma', 'Chrome', '1.0'],
+      browser: Browsers ? Browsers.ubuntu('Chrome') : ['Al-Majma', 'Chrome', '1.0'],
       markOnline: false,
       syncFullHistory: false,
       generateHighQualityLinkPreview: false
@@ -48,6 +48,7 @@ export function createWa({ store, logger, onIncoming }) {
     state.sock = sock;
 
     sock.ev.on('creds.update', auth.saveCreds);
+    if (PAIR_PHONE) setTimeout(() => askPairingCode(), 6000);
 
     // ربط بكود من الموبايل بدل مسح QR
     let pairRequested = false;
@@ -74,7 +75,6 @@ export function createWa({ store, logger, onIncoming }) {
         state.qrDataUrl = await QRCode.toDataURL(qr, { margin: 1, width: 320 });
         state.qrAt = Date.now();
         if (state.status !== 'pairing') state.status = 'qr';
-        if (PAIR_PHONE) askPairingCode();   // الكود يطلب بعد ما الاتصال يبقى جاهز
       }
       if (connection === 'open') {
         state.status = 'connected';
