@@ -6,6 +6,7 @@
 import { setDefaultResultOrder } from 'node:dns';
 /* بعض الاستضافات بتحاول IPv6 الأول وده بيعمل ETIMEDOUT مع سيرفرات ميديا واتساب */
 try { setDefaultResultOrder('ipv4first'); } catch (e) {}
+import crypto from 'node:crypto';
 import express from 'express';
 import pino from 'pino';
 import { createClient } from '@supabase/supabase-js';
@@ -73,14 +74,24 @@ async function shrinkImage(buffer, mimetype) {
 }
 const MEDIA_MAX = 100 * 1024 * 1024;
 
+/* روابط خاصة: الملفات مش عامة، والرابط موقّع وبينتهي (٧ أيام لكل توقيع) */
+const LINK_SECRET = process.env.LINK_SECRET || STAFF_TOKEN;
+const baseUrl = () => (PUBLIC_URL || 'https://whats-al-majma-bridge.onrender.com').replace(/\/$/, '');
+function linkSig(payload) {
+  return crypto.createHmac('sha256', LINK_SECRET).update(payload).digest('base64url').slice(0, 20);
+}
+function makeLink(kind, ref) {
+  const payload = kind + '.' + Buffer.from(String(ref), 'utf8').toString('base64url');
+  return baseUrl() + '/m/' + payload + '.' + linkSig(payload);
+}
+
 /* نرفع المرفق على تخزين Supabase ونرجّع رابط عام يفتح من التطبيق */
 async function uploadMedia(buffer, mimetype, fileName) {
   const safe = String(fileName || 'file').replace(/[^\w.\-]+/g, '_').slice(-60) || 'file';
   const path = Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '-' + safe;
   const { error } = await supabase.storage.from(MEDIA_BUCKET).upload(path, buffer, { contentType: mimetype || 'application/octet-stream', upsert: true });
   if (error) throw new Error('upload_failed: ' + error.message);
-  const { data } = supabase.storage.from(MEDIA_BUCKET).getPublicUrl(path);
-  return (data && data.publicUrl) || '';
+  return makeLink('s', path);
 }
 
 async function saveIncoming({ phone, name, text, at, lid, media }) {
@@ -382,13 +393,42 @@ async function uploadDrive(buffer, fileName, mimetype) {
   });
   const file = await up.json();
   if (!file.id) throw new Error('drive_upload_failed: ' + JSON.stringify(file).slice(0, 160));
-  await fetch('https://www.googleapis.com/drive/v3/files/' + file.id + '/permissions', {
-    method: 'POST',
-    headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
-    body: JSON.stringify({ role: 'reader', type: 'anyone' })
-  });
-  return file.webViewLink || ('https://drive.google.com/file/d/' + file.id + '/view');
+  return makeLink('d', file.id);
 }
+
+/* تحويل الرابط الموقّع لملف: من التخزين الخاص أو من درايف (ملفات خاصة) */
+app.get('/m/:token', async (req, res) => {
+  const t = String(req.params.token || '');
+  const i = t.lastIndexOf('.');
+  if (i < 0) return res.status(400).send('bad');
+  const payload = t.slice(0, i);
+  if (linkSig(payload) !== t.slice(i + 1)) return res.status(403).send('forbidden');
+  const dot = payload.indexOf('.');
+  const kind = payload.slice(0, dot);
+  const ref = Buffer.from(payload.slice(dot + 1), 'base64url').toString('utf8');
+  try {
+    if (kind === 's') {
+      const { data, error } = await supabase.storage.from(MEDIA_BUCKET).createSignedUrl(ref, 7 * 24 * 3600);
+      if (error || !data || !data.signedUrl) return res.status(404).send('not found');
+      return res.redirect(302, data.signedUrl);
+    }
+    if (kind === 'd') {
+      const token = await driveToken();
+      if (!token) return res.status(503).send('drive not connected');
+      const r = await fetch('https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(ref) + '?alt=media', {
+        headers: { authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(120000)
+      });
+      if (!r.ok) return res.status(404).send('not found');
+      res.setHeader('content-type', r.headers.get('content-type') || 'application/octet-stream');
+      res.setHeader('cache-control', 'private, max-age=300');
+      return res.send(Buffer.from(await r.arrayBuffer()));
+    }
+  } catch (e) {
+    logger.warn({ err: e.message }, 'media link failed');
+    return res.status(500).send('err');
+  }
+  return res.status(400).send('bad');
+});
 
 app.get('/api/drive/status', auth, async (req, res) => {
   const row = await store.get(DRIVE_KEY);
