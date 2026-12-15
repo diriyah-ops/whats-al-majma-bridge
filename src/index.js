@@ -142,10 +142,12 @@ async function addReply({ convId, text, by }) {
   const at = nowMs();
   const phone = convId.replace('inbox_conv_', '');
   const msgId = 'inbox_msg_' + phone + '_' + at;
-  await store.put(msgId, { conv: convId, dir: 'out', text, at, by, ch: 'whatsapp', sent: false });
-  await outboxAdd(msgId);
-  const conv = await store.get(convId);
-  await store.put(convId, { ...(conv || {}), status: 'replied', lastText: text, lastAt: at, repliedBy: by, repliedAt: at, unread: 0 });
+  /* كتابتين على التخزين بالتوازي بدل أربعة بالترتيب — أسرع بكتير في الإحساس */
+  const [conv] = await Promise.all([store.get(convId), outboxAdd(msgId)]);
+  await Promise.all([
+    store.put(msgId, { conv: convId, dir: 'out', text, at, by, ch: 'whatsapp', sent: false }),
+    store.put(convId, { ...(conv || {}), status: 'replied', lastText: text, lastAt: at, repliedBy: by, repliedAt: at, unread: 0 })
+  ]);
   return msgId;
 }
 
