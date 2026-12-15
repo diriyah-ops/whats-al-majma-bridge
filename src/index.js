@@ -375,8 +375,9 @@ app.post('/api/reply', auth, async (req, res) => {
   if (!conv || !text || !String(text).trim()) return res.status(400).json({ error: 'bad_request' });
   try {
     const id = await addReply({ convId: conv, text: String(text).trim(), by: String(by || '') });
-    await flushOutbox();
+    /* نرد فورًا والتطبيق يعرض الرسالة، والإرسال لواتساب يكمّل في الخلفية */
     res.json({ ok: true, id });
+    flushOutbox().catch((e) => logger.warn({ err: e.message }, 'flush after reply failed'));
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
