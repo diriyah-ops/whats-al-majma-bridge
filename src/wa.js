@@ -23,7 +23,7 @@ function jidPhone(j) {
   return norm(s);
 }
 
-async function resolveSender(sock, m, store, logger) {
+export async function resolveSender(sock, m, store, logger) {
   const k = (m && m.key) || {};
   const jid = String(k.remoteJid || '');
   const isLidJid = jid.endsWith('@lid');
@@ -181,6 +181,20 @@ export function createWa({ store, logger, onIncoming }) {
         }
       }
     });
+
+    // خرائط LID → الرقم الحقيقي من دفتر جهات الواتساب نفسه
+    const saveContacts = async (contacts) => {
+      for (const c of contacts || []) {
+        try {
+          const lid = norm(c && c.lid);
+          const pn = jidPhone(c && (c.id || c.jid));
+          if (lid && pn) await store.put(LID_PREFIX + lid, { lid, phone: pn, at: Date.now(), src: 'contacts' });
+        } catch {}
+      }
+    };
+    sock.ev.on('contacts.upsert', (cs) => saveContacts(cs).catch(() => {}));
+    sock.ev.on('contacts.update', (cs) => saveContacts(cs).catch(() => {}));
+    sock.ev.on('messaging-history.set', ({ contacts }) => saveContacts(contacts).catch(() => {}));
 
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
       if (type !== 'notify') return;
