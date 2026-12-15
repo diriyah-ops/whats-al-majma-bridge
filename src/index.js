@@ -28,13 +28,14 @@ const nowMs = () => Date.now();
 
 /* ---------------- inbox storage ---------------- */
 
-async function saveIncoming({ phone, name, text, at }) {
+async function saveIncoming({ phone, name, text, at, lid }) {
   const convId = 'inbox_conv_' + phone;
   const existing = await store.get(convId);
   const d = existing || {};
   await store.put(convId, {
     name: d.name || name || phone,
     phone,
+    lid: lid || d.lid || '',
     ch: 'whatsapp',
     status: 'new',
     lastText: text,

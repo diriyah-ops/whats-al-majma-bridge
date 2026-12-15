@@ -10,6 +10,69 @@ const { DisconnectReason, fetchLatestBaileysVersion, makeCacheableSignalKeyStore
 
 const norm = (s) => String(s || '').replace(/[^0-9]/g, '');
 
+/* --- رقم المرسل الحقيقي بدل معرّف LID ---
+ * واتساب بقى يبعت رسايل الـDM بمعرّف @lid. الرقم الحقيقي (PN) بييجي في
+ * remoteJidAlt / senderPn، ولو مش موجود بنحلّه من lidMapping أو من الخريطة المحفوظة. */
+const LID_PREFIX = 'inbox_lid_';
+
+function jidPhone(j) {
+  const s = String(j || '');
+  if (!s) return '';
+  if (s.endsWith('@s.whatsapp.net')) return norm(s.split('@')[0]);
+  if (s.includes('@')) return '';           // @lid / @g.us / @broadcast مش رقم
+  return norm(s);
+}
+
+async function resolveSender(sock, m, store, logger) {
+  const k = (m && m.key) || {};
+  const jid = String(k.remoteJid || '');
+  const isLidJid = jid.endsWith('@lid');
+
+  // 1) الرقم من حقول الـPN اللي بتيجي مع الرسالة
+  let pn = jidPhone(k.senderPn) || jidPhone(k.participantPn) || jidPhone(k.remoteJidAlt) || jidPhone(k.participantAlt);
+  if (!pn && !isLidJid) pn = jidPhone(jid);
+
+  const lid = isLidJid ? norm(jid.split('@')[0]) : norm(k.senderLid || '');
+  if (pn) {
+    if (lid) { try { await store.put(LID_PREFIX + lid, { lid, phone: pn, at: Date.now() }); } catch {} }
+    return { phone: pn, lid, resolved: 'pn' };
+  }
+  if (!lid) return { phone: '', lid: '', resolved: 'none' };
+
+  // 2) خريطة محفوظة من قبل
+  try {
+    const cached = await store.get(LID_PREFIX + lid);
+    if (cached && cached.phone) return { phone: String(cached.phone), lid, resolved: 'cache' };
+  } catch {}
+
+  // 3) حل الـLID من signalRepository، وبعدها من الـcontacts
+  try {
+    const map = sock && sock.signalRepository && sock.signalRepository.lidMapping;
+    if (map && typeof map.getPNForLID === 'function') {
+      const found = await map.getPNForLID(isLidJid ? jid : lid + '@lid');
+      const num = jidPhone(found);
+      if (num) {
+        try { await store.put(LID_PREFIX + lid, { lid, phone: num, at: Date.now() }); } catch {}
+        return { phone: num, lid, resolved: 'lidMapping' };
+      }
+    }
+  } catch (e) { logger && logger.warn({ err: e.message, lid }, 'getPNForLID failed'); }
+
+  try {
+    const contacts = (sock && sock.store && sock.store.contacts) || {};
+    for (const [cid, c] of Object.entries(contacts)) {
+      if (c && c.lid && norm(c.lid) === lid && jidPhone(cid)) {
+        const num = jidPhone(cid);
+        try { await store.put(LID_PREFIX + lid, { lid, phone: num, at: Date.now() }); } catch {}
+        return { phone: num, lid, resolved: 'contacts' };
+      }
+    }
+  } catch {}
+
+  logger && logger.warn({ lid }, 'LID could not be resolved to a phone number');
+  return { phone: lid, lid, resolved: 'lid-only' };
+}
+
 export function createWa({ store, logger, onIncoming }) {
   const PAIR_PHONE = (process.env.WA_PHONE || '').replace(/[^0-9]/g, '');
 
@@ -128,8 +191,13 @@ export function createWa({ store, logger, onIncoming }) {
           if (jid.endsWith('@g.us') || jid === 'status@broadcast') continue;
           const text = extractText(m.message);
           if (!text) continue;
+          const who = await resolveSender(sock, m, store, logger);
+          if (!who.phone) continue;
+          if (who.resolved === 'lid-only') logger.warn({ lid: who.lid }, 'saving message with LID as phone (unresolved)');
           await onIncoming({
-            phone: norm(jid.split('@')[0]),
+            phone: who.phone,
+            lid: who.lid,
+            resolved: who.resolved,
             name: (m.pushName || '').trim(),
             text,
             at: Number(m.messageTimestamp || Date.now() / 1000) * 1000,
