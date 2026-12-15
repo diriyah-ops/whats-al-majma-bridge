@@ -383,6 +383,22 @@ app.post('/api/reply', auth, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+/* فحص شبكة مؤقت: هل سيرفرات ميديا واتساب توصل من هنا؟ */
+app.get('/api/net-check', auth, async (req, res) => {
+  const targets = ['https://mmg.whatsapp.net/', 'https://web.whatsapp.com/', 'https://media-arn2-1.cdn.whatsapp.net/'];
+  const out = [];
+  for (const u of targets) {
+    const t0 = Date.now();
+    try {
+      const r = await fetch(u, { method: 'GET', signal: AbortSignal.timeout(15000) });
+      out.push({ url: u, status: r.status, ms: Date.now() - t0 });
+    } catch (e) {
+      out.push({ url: u, error: (e && (e.cause && e.cause.code || e.name || e.message)) || 'err', ms: Date.now() - t0 });
+    }
+  }
+  res.json({ results: out });
+});
+
 app.listen(PORT, () => {
   logger.info({ port: PORT }, 'bridge listening');
   /* ping داخلي كل ٩ دقايق عشان الخدمة المجانية ما تنامش وسط رفع ميديا */
