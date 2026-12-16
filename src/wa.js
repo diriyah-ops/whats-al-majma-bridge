@@ -107,7 +107,7 @@ export function createWa({ store, logger, onIncoming }) {
       logger,
       printQRInTerminal: false,
       browser: Browsers ? Browsers.ubuntu('Chrome') : ['Al-Majma', 'Chrome', '1.0'],
-      markOnline: false,
+      markOnlineOnConnect: false,   // الرقم ما يبانش «متصل» أبدًا
       syncFullHistory: false,
       generateHighQualityLinkPreview: false
     });
