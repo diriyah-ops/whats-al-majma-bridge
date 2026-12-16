@@ -548,6 +548,30 @@ app.post('/api/send-media', auth, express.json({ limit: '140mb' }), async (req, 
   const convRow = await store.get(conv);
   const phone = (convRow && convRow.phone) || conv.replace('inbox_conv_', '');
   if (!phone) return res.status(400).json({ error: 'bad_conv' });
+  /* asImage=true: نبعت الصورة نفسها على واتساب (مش رابط) بكابشن.
+   * الافتراضي زي ما هو: تخزين + رابط في رسالة، عشان التطبيق ما يتأثرش. */
+  if (body.asImage === true) {
+    try {
+      const cap = String(caption || '').trim();
+      const res0 = await wa.sendMedia(phone, { buffer, mimetype, fileName: fileName || 'image.jpg', caption: cap, kind: 'image' });
+      const waId = (res0 && res0.key && res0.key.id) || '';
+      /* نوع الرسالة الفعلي اللي واتساب استلمه (imageMessage / documentMessage) — دليل إنها خرجت صورة */
+      const sentAs = Object.keys((res0 && res0.message) || {})[0] || '';
+      const at = nowMs();
+      const msgId = 'inbox_msg_' + phone + '_' + at;
+      await Promise.all([
+        store.put(msgId, { conv, dir: 'out', text: cap, at, by: String(by || ''), ch: 'whatsapp', sent: true, sentAt: at, waId, sendCount: 1, sentAs,
+          media: { mimetype: mimetype || '', fileName: fileName || '', kind: 'image', size: buffer.length, inline: true } }),
+        store.put(conv, { ...(convRow || {}), status: 'replied', lastText: cap || '[صورة]', lastAt: at, repliedBy: String(by || ''), repliedAt: at, unread: 0 })
+      ]);
+      cacheBust();
+      logger.info({ conv, waId, sentAs, size: buffer.length }, 'inline image sent');
+      return res.json({ ok: true, id: msgId, waId, sentAs, inline: true });
+    } catch (e) {
+      logger.warn({ err: e.message, conv }, 'inline image failed');
+      return res.status(500).json({ error: e.message });
+    }
+  }
   let mediaLink = '';
   let usedFallback = false;
   try {
