@@ -248,23 +248,41 @@ const wa = createWa({
   onIncoming: (m) => saveIncoming(m).then(() => cacheBust()).catch((e) => logger.error({ err: e.message }, 'saveIncoming failed'))
 });
 
+/* قفل داخل العملية: المؤقت كل ٣ ثواني ومسار الرد بينادوا الدالة في نفس الوقت.
+ * من غير القفل كانت الرسالة الواحدة تتبعت أكتر من مرة قبل ما تتحط عليها علامة sent. */
+let flushing = false;
+
 async function flushOutbox() {
-  const box = (await store.get(OUTBOX)) || { ids: [] };
-  const ids = (Array.isArray(box.ids) ? box.ids : []).slice(0, 20);
-  for (const id of ids) {
-    const data = await store.get(id);
-    if (!data || data.sent) { await outboxRemove(id); continue; }
-    const conv = await store.get(data.conv);
-    const phone = conv && conv.phone;
-    if (!phone) { await outboxRemove(id); continue; }
-    try {
-      await wa.sendText(phone, data.text);
-      await store.put(id, { ...data, sent: true, sentAt: nowMs() });
-      await outboxRemove(id);
-      logger.info({ conv: data.conv }, 'reply sent');
-    } catch (e) {
-      logger.warn({ err: e.message, conv: data.conv }, 'reply send failed — will retry');
+  if (flushing) return;
+  flushing = true;
+  try {
+    const box = (await store.get(OUTBOX)) || { ids: [] };
+    const ids = (Array.isArray(box.ids) ? box.ids : []).slice(0, 20);
+    for (const id of ids) {
+      const data = await store.get(id);
+      if (!data || data.sent) { await outboxRemove(id); continue; }
+      /* حماية للرسالة نفسها: لو محاولة إرسال بدأت خلال آخر ٦٠ ثانية منبعتهاش تاني.
+       * بتحمي كمان لو الاستضافة عملت ريستارت في نص الإرسال. */
+      const startedAt = Number(data.sendingAt || 0);
+      if (startedAt && nowMs() - startedAt < 60000) continue;
+      const conv = await store.get(data.conv);
+      const phone = conv && conv.phone;
+      if (!phone) { await outboxRemove(id); continue; }
+      const attempt = Number(data.sendCount || 0) + 1;
+      await store.put(id, { ...data, sendingAt: nowMs(), sendCount: attempt });
+      try {
+        const res = await wa.sendText(phone, data.text);
+        const waId = (res && res.key && res.key.id) || '';
+        await store.put(id, { ...data, sendingAt: 0, sendCount: attempt, waId, sent: true, sentAt: nowMs() });
+        await outboxRemove(id);
+        logger.info({ conv: data.conv, waId, attempt }, 'reply sent');
+      } catch (e) {
+        await store.put(id, { ...data, sendingAt: 0, sendCount: attempt });
+        logger.warn({ err: e.message, conv: data.conv, attempt }, 'reply send failed — will retry');
+      }
     }
+  } finally {
+    flushing = false;
   }
 }
 
