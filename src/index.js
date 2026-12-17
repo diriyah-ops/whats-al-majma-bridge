@@ -202,7 +202,8 @@ async function addReply({ convId, text, by }) {
   const [conv] = await Promise.all([store.get(convId), outboxAdd(msgId)]);
   await Promise.all([
     store.put(msgId, { conv: convId, dir: 'out', text, at, by, ch: 'whatsapp', sent: false }),
-    store.put(convId, { ...(conv || {}), status: 'replied', lastText: text, lastAt: at, repliedBy: by, repliedAt: at, unread: 0 })
+    /* phone لازم يتحفظ دايمًا: من غيره flushOutbox مش بيعرف يبعت وبيرمي الرسالة بصمت */
+    store.put(convId, { ...(conv || {}), phone: (conv && conv.phone) || phone, status: 'replied', lastText: text, lastAt: at, repliedBy: by, repliedAt: at, unread: 0 })
   ]);
   return msgId;
 }
@@ -266,8 +267,18 @@ async function flushOutbox() {
       const startedAt = Number(data.sendingAt || 0);
       if (startedAt && nowMs() - startedAt < 60000) continue;
       const conv = await store.get(data.conv);
-      const phone = conv && conv.phone;
-      if (!phone) { await outboxRemove(id); continue; }
+      /* لو رقم المحادثة مش متسجل، بنستخرجه من معرّف الرسالة نفسه (inbox_msg_<phone>_<ms>)
+       * ونصلّح صف المحادثة بدل ما نرمي الرسالة. الرمي الصامت ده كان بيضيّع تنبيهات فعلية. */
+      let phone = conv && conv.phone;
+      if (!phone && data.conv) {
+        const guess = String(data.conv).replace('inbox_conv_', '');
+        if (/^\d{8,15}$/.test(guess)) {
+          phone = guess;
+          await store.put(data.conv, { ...(conv || {}), phone: guess, ch: 'whatsapp' });
+          logger.warn({ conv: data.conv, phone: guess }, 'conv phone was missing — repaired from id');
+        }
+      }
+      if (!phone) { logger.error({ id, conv: data.conv }, 'outbox drop: no phone for conv'); await outboxRemove(id); continue; }
       const attempt = Number(data.sendCount || 0) + 1;
       await store.put(id, { ...data, sendingAt: nowMs(), sendCount: attempt });
       try {
