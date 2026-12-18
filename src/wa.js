@@ -97,6 +97,12 @@ export function createWa({ store, logger, onIncoming }) {
 
   async function connect() {
     if (stopped) return;
+    /* إصلاح 2026-12-18: اقفل الاتصال القديم وامنع مؤقت إعادة الاتصال قبل فتح واحد جديد.
+     * من غير كده كان بيبقى فيه اتصالين على نفس الجلسة، وواتساب يرفضهم بالتناوب (440). */
+    clearTimeout(reconnectTimer);
+    const prevSock = state.sock;
+    state.sock = null;
+    try { if (prevSock) prevSock.end(undefined); } catch {}
     auth = await useStoreAuthState(store, logger);
     let version;
     try { ({ version } = await fetchLatestBaileysVersion()); } catch { version = undefined; }
@@ -138,6 +144,8 @@ export function createWa({ store, logger, onIncoming }) {
     };
 
     sock.ev.on('connection.update', async (u) => {
+      /* اتصال قديم اتستبدل: أحداثه تتجاهل عشان ما تفتحش اتصال تاني بالتوازي */
+      if (state.sock !== sock) return;
       const { connection, lastDisconnect, qr } = u;
       if (qr) {
         const QRCode = (await import('qrcode')).default;
