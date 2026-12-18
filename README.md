@@ -43,3 +43,5 @@ Database: run `sql/schema.sql` once in the Supabase SQL editor.
 
 - Unofficial client (linked device). WhatsApp's terms forbid this; the number can be banned. Keep it to replying to patients who message first, no bulk sending.
 - The service-role key must never be shipped to the browser; the web app talks to this API instead.
+
+<!-- redeploy trigger: 2026-12-18 19:54 EET -->
