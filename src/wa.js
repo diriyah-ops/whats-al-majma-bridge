@@ -95,6 +95,25 @@ export function createWa({ store, logger, onIncoming }) {
   let wantPair = false;        // request a pairing code only when asked (never automatically)
   let reconnectAttempts = 0;   // exponential backoff so we never hammer WhatsApp
 
+  /* سجل أسباب قطع الاتصال (آخر ٤٠ حدث) — مشفّر في sl_records، عشان نعرف أكبر سبب للوقوع */
+  const DIAG_ID = 'wa_diag';
+  let diagEvents = [];
+  let diagLoaded = false;
+  async function diagLoad() {
+    if (diagLoaded) return;
+    diagLoaded = true;
+    try {
+      const row = await store.readSealed(DIAG_ID);
+      if (row && Array.isArray(row.events)) diagEvents = row.events.slice(-40);
+    } catch (e) {}
+  }
+  async function diagAdd(ev) {
+    await diagLoad();
+    diagEvents.push(ev);
+    if (diagEvents.length > 40) diagEvents = diagEvents.slice(-40);
+    try { await store.writeSealed(DIAG_ID, { events: diagEvents, updatedAt: Date.now() }); } catch (e) {}
+  }
+
   async function connect() {
     if (stopped) return;
     /* إصلاح 2026-12-18: اقفل الاتصال القديم وامنع مؤقت إعادة الاتصال قبل فتح واحد جديد.
@@ -167,6 +186,13 @@ export function createWa({ store, logger, onIncoming }) {
         const reason = String((lastDisconnect && lastDisconnect.error && lastDisconnect.error.message) || '');
         state.status = 'disconnected';
         state.lastError = String(code || reason || '');
+        diagAdd({
+          ts: Date.now(),
+          code: Number(code) || 0,
+          reason: String(reason).slice(0, 160),
+          paired: Boolean(state.me || (auth && auth.state && auth.state.creds && auth.state.creds.registered)),
+          attempt: reconnectAttempts + 1
+        }).catch(() => {});
         const qrEnded = /QR refs attempts ended/i.test(reason);
         // After a successful pairing the QR generator may still fire; that is not a logout.
         if (qrEnded && (state.me || auth.state.creds.registered)) {

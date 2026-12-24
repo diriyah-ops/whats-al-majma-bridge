@@ -632,6 +632,14 @@ app.post('/api/reply', auth, async (req, res) => {
 });
 
 /* فحص شبكة مؤقت: هل سيرفرات ميديا واتساب توصل من هنا؟ */
+/* أسباب قطع الاتصال بواتساب (آخر ٤٠ حدث) */
+app.get('/api/diag', auth, async (req, res) => {
+  try {
+    const row = await store.readSealed('wa_diag');
+    res.json({ snapshot: wa.snapshot(), diag: row || { events: [] } });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 app.get('/api/net-check', auth, async (req, res) => {
   const targets = ['https://mmg.whatsapp.net/', 'https://web.whatsapp.com/', 'https://media-arn2-1.cdn.whatsapp.net/'];
   const out = [];
