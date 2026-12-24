@@ -752,6 +752,8 @@ app.post('/api/notif', async (req, res) => {
     from,
     text,
     media: String(b.media || '').slice(0, 40),
+    ver: String(b.ver || '').slice(0, 20),
+    imageState: String(b.imageState || '').slice(0, 20),
     phone: String(b.phone || '').slice(0, 60),
     ts: Number(b.ts) || at,
     at
