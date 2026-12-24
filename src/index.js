@@ -301,7 +301,9 @@ async function flushOutbox() {
 
 const app = express();
 const smallJson = express.json({ limit: '256kb' });
-app.use((req, res, next) => (req.path === '/api/send-media' ? next() : smallJson(req, res, next)));
+app.use((req, res, next) => (req.path === '/api/send-media' || req.path === '/api/notif' ? next() : smallJson(req, res, next)));
+const notifJson = express.json({ limit: '12mb' });
+app.use((req, res, next) => (req.path === '/api/notif' ? notifJson(req, res, next) : next()));
 const ORIGINS = String(ALLOW_ORIGIN || '*').split(',').map((x) => x.trim()).filter(Boolean);
 app.use((req, res, next) => {
   // المصادقة بالتوكن مش بالكوكيز، فالسماح لأي أصل آمن ومش بيسمح بجلسة مستخدم
@@ -754,6 +756,15 @@ app.post('/api/notif', async (req, res) => {
     ts: Number(b.ts) || at,
     at
   };
+  if (typeof b.image === 'string' && b.image.length > 200) {
+    try {
+      const buf = Buffer.from(b.image, 'base64');
+      if (buf.length > 0 && buf.length <= 8 * 1024 * 1024) {
+        entry.imageUrl = await uploadMedia(buf, String(b.imageType || 'image/jpeg'), 'notif-' + entry.id + '.jpg');
+        entry.imageBytes = buf.length;
+      }
+    } catch (e) { logger.warn({ err: e.message }, 'notif image upload failed'); }
+  }
   await notifPush(entry, { archiveOnly: b.archiveOnly === true });
   res.json({ ok: true, id: entry.id, day: cairoDay(entry.at) });
 });
