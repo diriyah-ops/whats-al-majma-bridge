@@ -306,7 +306,7 @@ const ORIGINS = String(ALLOW_ORIGIN || '*').split(',').map((x) => x.trim()).filt
 app.use((req, res, next) => {
   // المصادقة بالتوكن مش بالكوكيز، فالسماح لأي أصل آمن ومش بيسمح بجلسة مستخدم
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Headers', 'content-type,x-staff-token');
+  res.setHeader('Access-Control-Allow-Headers', 'content-type,x-staff-token,x-notif-token');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
   if (req.method === 'OPTIONS') return res.sendStatus(204);
   next();
@@ -645,6 +645,62 @@ app.get('/api/net-check', auth, async (req, res) => {
     }
   }
   res.json({ results: out });
+});
+
+/* ---------------- متابعة الإشعارات (تطبيق الأندرويد) ---------------- */
+/* التطبيق بيبعت إشعارات واتساب هنا، وبتتخزن في صف واحد في sl_records (آخر ٣٠٠). */
+const NOTIF_TOKEN = process.env.NOTIF_TOKEN || 'nw_7f3c1a9b54e2d608';
+const NOTIF_KEY = 'notif_inbox';
+const NOTIF_MAX = 300;
+let notifChain = Promise.resolve();
+
+function notifTokenOk(req) {
+  const b = req.body || {};
+  const t = req.get('x-notif-token') || req.query.token || b.token || '';
+  return Boolean(t) && t === NOTIF_TOKEN;
+}
+
+function notifPush(entry) {
+  notifChain = notifChain.then(async () => {
+    const row = await store.get(NOTIF_KEY);
+    const items = row && Array.isArray(row.items) ? row.items : [];
+    items.push(entry);
+    while (items.length > NOTIF_MAX) items.shift();
+    await store.put(NOTIF_KEY, { items, updatedAt: Date.now() });
+  }).catch((e) => logger.error({ err: e.message }, 'notif push failed'));
+  return notifChain;
+}
+
+app.post('/api/notif', async (req, res) => {
+  if (!notifTokenOk(req)) return res.status(401).json({ error: 'unauthorized' });
+  const b = req.body || {};
+  const text = String(b.text || '').slice(0, 2000);
+  const from = String(b.from || '').slice(0, 200);
+  if (!text && !from) return res.status(400).json({ error: 'empty' });
+  const at = Number(b.at) || Date.now();
+  const entry = {
+    id: String(b.id || '').slice(0, 80) || crypto.randomUUID(),
+    app: String(b.app || '').slice(0, 60),
+    from,
+    text,
+    media: String(b.media || '').slice(0, 40),
+    phone: String(b.phone || '').slice(0, 60),
+    ts: Number(b.ts) || at,
+    at
+  };
+  await notifPush(entry);
+  res.json({ ok: true, id: entry.id });
+});
+
+app.get('/api/inbox', async (req, res) => {
+  if (!notifTokenOk(req)) return res.status(401).json({ error: 'unauthorized' });
+  try {
+    const row = await store.get(NOTIF_KEY);
+    const items = row && Array.isArray(row.items) ? row.items : [];
+    const limit = Math.min(Math.max(Number(req.query.limit) || NOTIF_MAX, 1), NOTIF_MAX);
+    res.setHeader('cache-control', 'no-store');
+    res.json({ count: items.length, updatedAt: (row && row.updatedAt) || 0, items: items.slice(-limit) });
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 app.listen(PORT, () => {
