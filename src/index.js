@@ -649,15 +649,37 @@ app.get('/api/net-check', auth, async (req, res) => {
 
 /* ---------------- متابعة الإشعارات (تطبيق الأندرويد) ---------------- */
 /* التطبيق بيبعت إشعارات واتساب هنا، وبتتخزن في صف واحد في sl_records (آخر ٣٠٠). */
-const NOTIF_TOKEN = process.env.NOTIF_TOKEN || 'nw_7f3c1a9b54e2d608';
 const NOTIF_KEY = 'notif_inbox';
+const NOTIF_CFG = 'notif_cfg';
 const NOTIF_MAX = 300;
 let notifChain = Promise.resolve();
+let notifTokenCache = null;
 
-function notifTokenOk(req) {
+/* التوكن مش متخزّن في الكود ولا في الريبو: بيتولّد مرة واحدة وبيتخزن مشفّر في sl_records.
+   مينفعش يتقرأ غير بـ STAFF_TOKEN، والتطبيق بياخده في الإعدادات. */
+async function notifToken() {
+  if (notifTokenCache) return notifTokenCache;
+  let cfg = await store.readSealed(NOTIF_CFG);
+  if (!cfg || !cfg.token) {
+    cfg = { token: crypto.randomBytes(18).toString('hex'), createdAt: Date.now() };
+    await store.writeSealed(NOTIF_CFG, cfg);
+    logger.info('notif token generated');
+  }
+  notifTokenCache = cfg.token;
+  return notifTokenCache;
+}
+
+function safeEq(a, b) {
+  const x = Buffer.from(String(a || ''));
+  const y = Buffer.from(String(b || ''));
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+}
+
+async function notifTokenOk(req) {
   const b = req.body || {};
   const t = req.get('x-notif-token') || req.query.token || b.token || '';
-  return Boolean(t) && t === NOTIF_TOKEN;
+  if (!t) return false;
+  try { return safeEq(t, await notifToken()); } catch (e) { return false; }
 }
 
 function notifPush(entry) {
@@ -671,8 +693,13 @@ function notifPush(entry) {
   return notifChain;
 }
 
+/* بياخد توكن التطبيق مرة واحدة للتظبيط (محمي بـ STAFF_TOKEN) */
+app.get('/api/notif/token', auth, async (req, res) => {
+  try { res.json({ token: await notifToken() }); } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 app.post('/api/notif', async (req, res) => {
-  if (!notifTokenOk(req)) return res.status(401).json({ error: 'unauthorized' });
+  if (!(await notifTokenOk(req))) return res.status(401).json({ error: 'unauthorized' });
   const b = req.body || {};
   const text = String(b.text || '').slice(0, 2000);
   const from = String(b.from || '').slice(0, 200);
@@ -693,7 +720,7 @@ app.post('/api/notif', async (req, res) => {
 });
 
 app.get('/api/inbox', async (req, res) => {
-  if (!notifTokenOk(req)) return res.status(401).json({ error: 'unauthorized' });
+  if (!(await notifTokenOk(req))) return res.status(401).json({ error: 'unauthorized' });
   try {
     const row = await store.get(NOTIF_KEY);
     const items = row && Array.isArray(row.items) ? row.items : [];
