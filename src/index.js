@@ -656,9 +656,11 @@ app.get('/api/net-check', auth, async (req, res) => {
 });
 
 /* ---------------- متابعة الإشعارات (تطبيق الأندرويد) ---------------- */
-/* التطبيق بيبعت إشعارات واتساب هنا، وبتتخزن في صف واحد في sl_records (آخر ٣٠٠). */
+/* التطبيق بيبعت إشعارات واتساب هنا: صف لكل يوم (أرشيف دائم) + صف آخر ٣٠٠ للقراءة السريعة. */
 const NOTIF_KEY = 'notif_inbox';
 const NOTIF_CFG = 'notif_cfg';
+const NOTIF_DAYS = 'notif_days';
+const NOTIF_DAY_PREFIX = 'notif_day_';
 const NOTIF_MAX = 300;
 let notifChain = Promise.resolve();
 let notifTokenCache = null;
@@ -690,13 +692,41 @@ async function notifTokenOk(req) {
   try { return safeEq(t, await notifToken()); } catch (e) { return false; }
 }
 
-function notifPush(entry) {
+/* يوم القاهرة — الأرشيف بيتقسم بالأيام بتوقيت المجمع */
+function cairoDay(ms) {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit'
+    }).format(new Date(Number(ms) || Date.now()));
+  } catch (e) {
+    return new Date(Number(ms) || Date.now()).toISOString().slice(0, 10);
+  }
+}
+
+/* كل رسالة بتتحفظ في صف اليوم (أرشيف دائم) + في آخر ٣٠٠ للقراءة السريعة */
+function notifPush(entry, opts) {
+  const archiveOnly = Boolean(opts && opts.archiveOnly);
   notifChain = notifChain.then(async () => {
+    const day = cairoDay(entry.at || entry.ts || Date.now());
+    const dayId = NOTIF_DAY_PREFIX + day;
+    const dayRow = (await store.get(dayId)) || { date: day, items: [] };
+    const items = Array.isArray(dayRow.items) ? dayRow.items : [];
+    const already = items.some((x) => x && x.id === entry.id);
+    if (!already) {
+      items.push(entry);
+      await store.put(dayId, { date: day, items, count: items.length, updatedAt: Date.now() });
+      const idx = (await store.get(NOTIF_DAYS)) || { days: {} };
+      idx.days = idx.days || {};
+      idx.days[day] = items.length;
+      idx.updatedAt = Date.now();
+      await store.put(NOTIF_DAYS, idx);
+    }
+    if (archiveOnly) return;
     const row = await store.get(NOTIF_KEY);
-    const items = row && Array.isArray(row.items) ? row.items : [];
-    items.push(entry);
-    while (items.length > NOTIF_MAX) items.shift();
-    await store.put(NOTIF_KEY, { items, updatedAt: Date.now() });
+    const recent = row && Array.isArray(row.items) ? row.items : [];
+    if (!recent.some((x) => x && x.id === entry.id)) recent.push(entry);
+    while (recent.length > NOTIF_MAX) recent.shift();
+    await store.put(NOTIF_KEY, { items: recent, updatedAt: Date.now() });
   }).catch((e) => logger.error({ err: e.message }, 'notif push failed'));
   return notifChain;
 }
@@ -723,8 +753,61 @@ app.post('/api/notif', async (req, res) => {
     ts: Number(b.ts) || at,
     at
   };
-  await notifPush(entry);
-  res.json({ ok: true, id: entry.id });
+  await notifPush(entry, { archiveOnly: b.archiveOnly === true });
+  res.json({ ok: true, id: entry.id, day: cairoDay(entry.at) });
+});
+
+/* أرشيف يوم كامل */
+app.get('/api/inbox/day', async (req, res) => {
+  if (!(await notifTokenOk(req))) return res.status(401).json({ error: 'unauthorized' });
+  const day = String(req.query.date || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return res.status(400).json({ error: 'bad_date' });
+  try {
+    const row = await store.get(NOTIF_DAY_PREFIX + day);
+    const items = row && Array.isArray(row.items) ? row.items : [];
+    res.setHeader('cache-control', 'no-store');
+    res.json({ date: day, count: items.length, items });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+/* ترحيل مرة واحدة: لو مفيش فهرس أيام، نوزّع آخر ٣٠٠ على أيامهم */
+async function seedArchiveFromRecent() {
+  const idx = await store.get(NOTIF_DAYS);
+  if (idx && idx.days) return;
+  const row = await store.get(NOTIF_KEY);
+  const recent = row && Array.isArray(row.items) ? row.items : [];
+  const byDay = {};
+  for (const it of recent) {
+    const d = cairoDay(it.at || it.ts || Date.now());
+    (byDay[d] = byDay[d] || []).push(it);
+  }
+  const days = {};
+  for (const d of Object.keys(byDay)) {
+    const dayId = NOTIF_DAY_PREFIX + d;
+    const existing = await store.get(dayId);
+    const items = existing && Array.isArray(existing.items) ? existing.items : [];
+    for (const it of byDay[d]) {
+      if (!items.some((x) => x && x.id === it.id)) items.push(it);
+    }
+    await store.put(dayId, { date: d, items, count: items.length, updatedAt: Date.now() });
+    days[d] = items.length;
+  }
+  await store.put(NOTIF_DAYS, { days, updatedAt: Date.now(), seeded: true });
+  logger.info({ days: Object.keys(days).length }, 'notif archive seeded from recent');
+}
+
+/* فهرس الأيام */
+app.get('/api/inbox/days', async (req, res) => {
+  if (!(await notifTokenOk(req))) return res.status(401).json({ error: 'unauthorized' });
+  try {
+    await seedArchiveFromRecent();
+    const idx = await store.get(NOTIF_DAYS);
+    const days = Object.entries((idx && idx.days) || {})
+      .map(([date, count]) => ({ date, count }))
+      .sort((a, b) => (a.date < b.date ? 1 : -1));
+    res.setHeader('cache-control', 'no-store');
+    res.json({ count: days.length, days, updatedAt: (idx && idx.updatedAt) || 0 });
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 app.get('/api/inbox', async (req, res) => {
