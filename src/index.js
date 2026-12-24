@@ -746,6 +746,7 @@ app.post('/api/notif', async (req, res) => {
   const entry = {
     id: String(b.id || '').slice(0, 80) || crypto.randomUUID(),
     app: String(b.app || '').slice(0, 60),
+    line: String(b.line || '').trim().slice(0, 60) || 'المجمع',
     from,
     text,
     media: String(b.media || '').slice(0, 40),
@@ -764,9 +765,11 @@ app.get('/api/inbox/day', async (req, res) => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return res.status(400).json({ error: 'bad_date' });
   try {
     const row = await store.get(NOTIF_DAY_PREFIX + day);
-    const items = row && Array.isArray(row.items) ? row.items : [];
+    let items = row && Array.isArray(row.items) ? row.items : [];
+    const line = String(req.query.line || '').trim();
+    if (line) items = items.filter((x) => ((x && x.line) || 'المجمع') === line);
     res.setHeader('cache-control', 'no-store');
-    res.json({ date: day, count: items.length, items });
+    res.json({ date: day, line: line || '', count: items.length, items });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -814,10 +817,12 @@ app.get('/api/inbox', async (req, res) => {
   if (!(await notifTokenOk(req))) return res.status(401).json({ error: 'unauthorized' });
   try {
     const row = await store.get(NOTIF_KEY);
-    const items = row && Array.isArray(row.items) ? row.items : [];
+    let items = row && Array.isArray(row.items) ? row.items : [];
+    const line = String(req.query.line || '').trim();
+    if (line) items = items.filter((x) => ((x && x.line) || 'المجمع') === line);
     const limit = Math.min(Math.max(Number(req.query.limit) || NOTIF_MAX, 1), NOTIF_MAX);
     res.setHeader('cache-control', 'no-store');
-    res.json({ count: items.length, updatedAt: (row && row.updatedAt) || 0, items: items.slice(-limit) });
+    res.json({ count: items.length, line: line || '', updatedAt: (row && row.updatedAt) || 0, items: items.slice(-limit) });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
