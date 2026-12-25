@@ -774,6 +774,10 @@ app.post('/api/notif', async (req, res) => {
     imageSrc: String(b.imageSrc || '').slice(0, 40),
     imageNote: String(b.imageNote || '').slice(0, 40),
     imageAt: Number(b.imageAt) || 0,
+    imageAttempts: Number(b.imageAttempts) || 0,
+    permImages: b.permImages === true,
+    imageReason: String(b.imageReason || '').slice(0, 40),
+    imageSize: Number(b.imageSize) || 0,
     phone: String(b.phone || '').slice(0, 60),
     ts: Number(b.ts) || at,
     at
