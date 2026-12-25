@@ -729,8 +729,12 @@ function notifPush(entry, opts) {
     const dayId = NOTIF_DAY_PREFIX + day;
     const dayRow = (await store.get(dayId)) || { date: day, items: [] };
     const items = Array.isArray(dayRow.items) ? dayRow.items : [];
-    const already = items.some((x) => x && x.id === entry.id);
-    if (!already) {
+    /* نفس الـid = نفس الرسالة: بنحدّثها في مكانها (مثلاً لما الصورة توصل بعدين) مش بنضيف واحدة جديدة */
+    const at_ = items.findIndex((x) => x && x.id === entry.id);
+    if (at_ >= 0) {
+      items[at_] = { ...items[at_], ...entry, updatedAt: Date.now() };
+      await store.put(dayId, { date: day, items, count: items.length, updatedAt: Date.now() });
+    } else {
       items.push(entry);
       await store.put(dayId, { date: day, items, count: items.length, updatedAt: Date.now() });
       const idx = (await store.get(NOTIF_DAYS)) || { days: {} };
@@ -742,7 +746,9 @@ function notifPush(entry, opts) {
     if (archiveOnly) return;
     const row = await store.get(NOTIF_KEY);
     const recent = row && Array.isArray(row.items) ? row.items : [];
-    if (!recent.some((x) => x && x.id === entry.id)) recent.push(entry);
+    const rAt = recent.findIndex((x) => x && x.id === entry.id);
+    if (rAt >= 0) recent[rAt] = { ...recent[rAt], ...entry, updatedAt: Date.now() };
+    else recent.push(entry);
     while (recent.length > NOTIF_MAX) recent.shift();
     await store.put(NOTIF_KEY, { items: recent, updatedAt: Date.now() });
   }).catch((e) => logger.error({ err: e.message }, 'notif push failed'));
