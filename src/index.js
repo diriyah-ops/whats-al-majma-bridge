@@ -152,6 +152,30 @@ async function saveIncoming({ phone, name, text, at, lid, media }) {
   const row = { conv: convId, dir: 'in', text, at, by: '', ch: 'whatsapp', sent: true };
   if (mediaOut) row.media = mediaOut;
   await store.put('inbox_msg_' + phone + '_' + at, row);
+  /* 1.14: نفس رسالة الجلسة تتحفظ كمان في /api/inbox عشان وكيل القارئ يقرأ من مكان واحد */
+  try {
+    await notifPush({
+      id: 'wa_' + phone + '_' + at,
+      app: 'whatsapp_session',
+      line: 'المجمع',
+      from: name || phone,
+      text: text || '',
+      media: mediaOut ? (mediaOut.kind === 'image' ? '[صورة]' : '[مرفق]') : '',
+      mediaLabel: mediaOut ? (mediaOut.kind === 'image' ? '[صورة]' : '[مرفق]') : '',
+      mediaUrl: mediaOut ? mediaOut.url : '',
+      mediaKind: mediaOut ? mediaOut.kind : '',
+      ver: 'bridge',
+      imageState: mediaOut ? 'session' : 'none',
+      imageSrc: mediaOut ? 'session' : '',
+      imageNote: mediaOut ? 'من جلسة الواتساب' : '',
+      imageUrl: mediaOut ? mediaOut.url : '',
+      imageAt: mediaOut ? at : 0,
+      imageSize: mediaOut && mediaOut.size ? mediaOut.size : 0,
+      phone: 'session:' + phone,
+      ts: at,
+      at
+    });
+  } catch (e) { logger.warn({ err: e.message }, 'session mirror to inbox failed'); }
   logger.info({ phone, chars: text.length }, 'incoming saved');
 }
 
