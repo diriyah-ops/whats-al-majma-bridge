@@ -422,6 +422,10 @@ app.post('/api/pairing/restart', auth, async (req, res) => {
 });
 app.post('/api/logout', auth, async (req, res) => { await wa.logout(); res.json({ ok: true }); });
 
+app.get('/api/groups/debug', auth, async (req, res) => {
+  try { res.json(await wa.debugGroups()); } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 app.get('/api/groups', auth, async (req, res) => {
   try {
     const groups = await wa.listGroups();

@@ -389,6 +389,25 @@ export function createWa({ store, logger, onIncoming, onGroupIncoming }) {
     } catch (e) { return gid; }
   }
 
+  /* تشخيص: الرد الخام لاستعلام الجروبات */
+  async function debugGroups() {
+    if (!state.sock || state.status !== 'connected') throw new Error('whatsapp_not_connected');
+    const out = { at: Date.now(), me: state.me };
+    try {
+      const res = await state.sock.query({
+        tag: 'iq',
+        attrs: { to: '@g.us', xmlns: 'w:g2', type: 'get' },
+        content: [{ tag: 'participating', attrs: {}, content: [{ tag: 'participants', attrs: {} }, { tag: 'description', attrs: {} }] }]
+      });
+      out.raw = JSON.stringify(res).slice(0, 6000);
+    } catch (e) { out.err = String((e && e.message) || e); }
+    try {
+      const all = await state.sock.groupFetchAllParticipating();
+      out.fetchCount = Object.keys(all || {}).length;
+    } catch (e) { out.fetchErr = String((e && e.message) || e); }
+    return out;
+  }
+
   /* كل الجروبات اللي الرقم عضو فيها */
   async function listGroups() {
     if (!state.sock || state.status !== 'connected') throw new Error('whatsapp_not_connected');
@@ -530,5 +549,5 @@ export function createWa({ store, logger, onIncoming, onGroupIncoming }) {
     return snapshot();
   }
 
-  return { snapshot, sendText, sendMedia, checkNumber, logout, connect, requestNewPairingCode, listGroups };
+  return { snapshot, sendText, sendMedia, checkNumber, logout, connect, requestNewPairingCode, listGroups, debugGroups };
 }
