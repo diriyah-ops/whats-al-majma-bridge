@@ -474,9 +474,25 @@ app.get('/m/:token', async (req, res) => {
   const ref = Buffer.from(payload.slice(dot + 1), 'base64url').toString('utf8');
   try {
     if (kind === 's') {
-      const { data, error } = await supabase.storage.from(MEDIA_BUCKET).createSignedUrl(ref, 7 * 24 * 3600);
-      if (error || !data || !data.signedUrl) return res.status(404).send('not found');
-      return res.redirect(302, data.signedUrl);
+      /* الرابط لازم يرجّع الصورة نفسها: 200 + بايتات + content-type، من غير redirect
+         ولا صفحة وسيطة — عشان أي وكيل أو fetch عادي يقدر ينزّلها مباشرة. */
+      const { data, error } = await supabase.storage.from(MEDIA_BUCKET).download(ref);
+      if (error || !data) return res.status(404).send('not found');
+      const buf = Buffer.from(await data.arrayBuffer());
+      const name = String(ref).split('/').pop() || 'file';
+      let type = (data.type || '').trim();
+      if (!type || !/^(image|video|audio|application)\//i.test(type)) {
+        type = /\.jpe?g$/i.test(name) ? 'image/jpeg'
+          : /\.png$/i.test(name) ? 'image/png'
+          : /\.webp$/i.test(name) ? 'image/webp'
+          : /\.(ogg|opus|mp3|m4a)$/i.test(name) ? 'audio/mpeg'
+          : 'application/octet-stream';
+      }
+      res.setHeader('content-type', type);
+      res.setHeader('content-length', String(buf.length));
+      res.setHeader('content-disposition', 'inline; filename="' + name.replace(/[^\w.\-]+/g, '_') + '"');
+      res.setHeader('cache-control', 'public, max-age=604800');
+      return res.end(buf);
     }
     if (kind === 'd') {
       const token = await driveToken();
