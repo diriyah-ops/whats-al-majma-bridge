@@ -319,13 +319,21 @@ const auth = (req, res, next) => {
   next();
 };
 
-app.get('/api/health', (req, res) => res.json({ ok: true, ...wa.snapshot() }));
+app.get('/api/health', (req, res) => {
+  /* عام: من غير كود الربط ولا أي سر */
+  const s = wa.snapshot();
+  res.json({ ok: true, status: s.status, connected: s.connected, number: s.number, uptimeSec: s.uptimeSec, error: s.error, pairingNeeded: !!(s.pairing && s.pairing.needed) });
+});
 app.get('/api/status', auth, (req, res) => res.json(wa.snapshot()));
 app.get('/api/qr', auth, (req, res) => { const s = wa.snapshot(); res.json({ status: s.status, connected: s.connected, number: s.number, qr: s.qr, qrAt: s.qrAt, pairCode: s.pairCode, pairAt: s.pairAt }); });
 app.get('/api/pairing', auth, (req, res) => {
   const s = wa.snapshot();
   const ageSec = s.pairAt ? Math.round((Date.now() - s.pairAt) / 1000) : null;
-  res.json({ status: s.status, connected: s.connected, number: s.number, phone: s.pairPhone, code: s.pairCode, pairError: s.pairError || '', ageSec, expiresInSec: s.pairAt ? Math.max(0, 90 - ageSec) : null });
+  res.json({ status: s.status, connected: s.connected, number: s.number, phone: s.pairPhone, code: s.pairCode, pairError: s.pairError || '', ageSec, expiresInSec: s.pairAt ? Math.max(0, 90 - ageSec) : null, pairing: s.pairing });
+});
+app.get('/api/pairing/auto', auth, (req, res) => {
+  const s = wa.snapshot();
+  res.json({ status: s.status, connected: s.connected, pairing: s.pairing });
 });
 app.post('/api/pairing/restart', auth, async (req, res) => {
   const s = await wa.requestNewPairingCode();

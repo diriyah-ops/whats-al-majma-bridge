@@ -95,6 +95,76 @@ export function createWa({ store, logger, onIncoming }) {
   let wantPair = false;        // request a pairing code only when asked (never automatically)
   let reconnectAttempts = 0;   // exponential backoff so we never hammer WhatsApp
 
+  /* --- رصد تلقائي للجلسة (2026-12-25) ---
+   * لو الجلسة وقعت (401 / logged out): نمسح الاعتماد الميت ونطلب كود ربط جديد
+   * لوحدنا، ونجدّده كل ٤٥ ثانية عشان أي قارئ لـ/api/status يلاقي كود صالح.
+   * مفيش أي رسالة بتتبعت للمستخدم من هنا. */
+  const AUTO_PAIR = String(process.env.WA_AUTO_PAIR || '1') !== '0';
+  const AUTO_PAIR_FAST_MS = 45000;
+  const AUTO_PAIR_SLOW_MS = 300000;
+  const AUTO_PAIR_FAST_TRIES = 12;
+  const autoPair = { busy: false, attempts: 0, nextAt: 0, lastAt: 0, note: '', lastCode: '' };
+
+  function sessionDown() {
+    if (state.status === 'connected') return false;
+    if (state.status === 'logged_out') return true;
+    return String(state.lastError || '') === '401';
+  }
+
+  async function autoPairTick() {
+    if (!AUTO_PAIR || stopped || autoPair.busy) return;
+    if (!sessionDown()) { if (autoPair.attempts) { autoPair.attempts = 0; autoPair.nextAt = 0; } return; }
+    const fresh = state.status === 'pairing' && state.pairAt && (Date.now() - state.pairAt) < AUTO_PAIR_FAST_MS;
+    if (fresh) return;
+    if (autoPair.nextAt && Date.now() < autoPair.nextAt) return;
+    autoPair.busy = true;
+    autoPair.attempts += 1;
+    autoPair.lastAt = Date.now();
+    autoPair.nextAt = Date.now() + (autoPair.attempts <= AUTO_PAIR_FAST_TRIES ? AUTO_PAIR_FAST_MS : AUTO_PAIR_SLOW_MS);
+    try {
+      if (autoPair.attempts === 1) {
+        autoPair.note = 'clearing dead creds';
+        try { if (state.sock) state.sock.end(undefined); } catch (e) {}
+        try { if (auth) await auth.clear(); } catch (e) {}
+        state.me = '';
+      }
+      const s = await requestNewPairingCode();
+      autoPair.lastCode = s.pairCode || '';
+      autoPair.note = s.pairCode ? ('code issued ' + new Date().toISOString()) : ('no code: ' + (s.pairError || s.status));
+      logger.warn({ code: s.pairCode || '', err: s.pairError || '', attempt: autoPair.attempts }, 'auto pairing attempt');
+      if (s.pairCode) {
+        diagAdd({ ts: Date.now(), code: 'AUTOPAIR', reason: 'code issued', paired: false, attempt: autoPair.attempts }).catch(() => {});
+        if (process.env.ALERT_WEBHOOK_URL) {
+          try {
+            await fetch(process.env.ALERT_WEBHOOK_URL, { method: 'POST', headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ event: 'wa_pairing_code', phone: PAIR_PHONE, code: s.pairCode, at: Date.now() }) });
+          } catch (e) { logger.warn({ err: e.message }, 'pairing webhook failed'); }
+        }
+      }
+    } catch (e) {
+      autoPair.note = 'failed: ' + e.message;
+      logger.error({ err: e.message }, 'auto pairing failed');
+    } finally { autoPair.busy = false; }
+  }
+
+  function pairingInfo() {
+    const ageSec = state.pairAt ? Math.round((Date.now() - state.pairAt) / 1000) : null;
+    return {
+      needed: state.status !== 'connected',
+      auto: AUTO_PAIR,
+      status: state.status,
+      phone: PAIR_PHONE,
+      code: state.pairCode || '',
+      ageSec,
+      expiresInSec: ageSec == null ? null : Math.max(0, 90 - ageSec),
+      autoAttempts: autoPair.attempts,
+      autoNote: autoPair.note,
+      lastCodeAt: autoPair.lastAt || null,
+      nextRefreshInSec: autoPair.nextAt ? Math.max(0, Math.round((autoPair.nextAt - Date.now()) / 1000)) : 0,
+      pairError: state.pairError || ''
+    };
+  }
+
   /* سجل أسباب قطع الاتصال (آخر ٤٠ حدث) — مشفّر في sl_records، عشان نعرف أكبر سبب للوقوع */
   const DIAG_ID = 'wa_diag';
   let diagEvents = [];
@@ -368,12 +438,16 @@ export function createWa({ store, logger, onIncoming }) {
       pairAt: state.pairAt,
       pairPhone: PAIR_PHONE,
       pairError: state.pairError || '',
+      pairing: pairingInfo(),
       error: state.lastError,
       uptimeSec: Math.round((Date.now() - state.startedAt) / 1000)
     };
   }
 
   connect().catch((e) => { logger.error({ err: e.message }, 'initial connect failed'); state.status = 'disconnected'; state.lastError = e.message; });
+
+  /* فحص الجلسة كل ١٥ ثانية — الكود يتجدد لوحده لو الاتصال واقع */
+  if (AUTO_PAIR) { const t = setInterval(() => { autoPairTick().catch(() => {}); }, 15000); if (t.unref) t.unref(); }
 
   async function requestNewPairingCode() {
     try { if (state.sock) state.sock.end(undefined); } catch {}
