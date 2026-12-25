@@ -752,8 +752,12 @@ app.post('/api/notif', async (req, res) => {
     from,
     text,
     media: String(b.media || '').slice(0, 40),
+    mediaLabel: String(b.media || '').slice(0, 40),
     ver: String(b.ver || '').slice(0, 20),
     imageState: String(b.imageState || '').slice(0, 20),
+    imageSrc: String(b.imageSrc || '').slice(0, 40),
+    imageNote: String(b.imageNote || '').slice(0, 40),
+    imageAt: Number(b.imageAt) || 0,
     phone: String(b.phone || '').slice(0, 60),
     ts: Number(b.ts) || at,
     at
@@ -764,6 +768,11 @@ app.post('/api/notif', async (req, res) => {
       if (buf.length > 0 && buf.length <= 8 * 1024 * 1024) {
         entry.imageUrl = await uploadMedia(buf, String(b.imageType || 'image/jpeg'), 'notif-' + entry.id + '.jpg');
         entry.imageBytes = buf.length;
+        /* الصورة نفسها بقت في media كرابط كامل يفتح على طول */
+        entry.media = entry.imageUrl;
+        if (!entry.imageAt) entry.imageAt = entry.ts || at;
+        if (!entry.imageSrc) entry.imageSrc = 'mediaStore';
+        if (!entry.imageNote) entry.imageNote = 'آخر صورة';
       }
     } catch (e) { logger.warn({ err: e.message }, 'notif image upload failed'); }
   }
