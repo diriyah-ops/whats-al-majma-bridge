@@ -179,6 +179,62 @@ async function saveIncoming({ phone, name, text, at, lid, media }) {
   logger.info({ phone, chars: text.length }, 'incoming saved');
 }
 
+/* 1.14: رسائل الجروبات — تتحفظ في محادثة جروب وتتنسخ في /api/inbox بـapp=whatsapp_group */
+async function saveGroupIncoming({ groupJid, groupName, phone, name, text, at, media }) {
+  let mediaOut = null;
+  if (media && media.buffer) {
+    try {
+      const url = await uploadMedia(media.buffer, media.mimetype, media.fileName);
+      mediaOut = { url, mimetype: media.mimetype || '', fileName: media.fileName || '', kind: media.kind || '', size: media.size || media.buffer.length };
+    } catch (e) { logger.warn({ err: e.message }, 'group media upload failed'); }
+  }
+  const convId = 'inbox_conv_g' + groupJid;
+  const existing = await store.get(convId);
+  const d = existing || {};
+  await store.put(convId, {
+    name: groupName || d.name || groupJid,
+    phone: 'g' + groupJid,
+    ch: 'whatsapp',
+    isGroup: true,
+    groupJid,
+    status: 'new',
+    lastText: text,
+    lastAt: at,
+    unread: (Number(d.unread) || 0) + 1,
+    createdAt: d.createdAt || at
+  });
+  const row = { conv: convId, dir: 'in', text, at, by: (name || phone || ''), ch: 'whatsapp', sent: true, group: groupName || '', from: name || '', phone: phone || '' };
+  if (mediaOut) row.media = mediaOut;
+  await store.put('inbox_msg_g' + groupJid + '_' + at, row);
+  try {
+    await notifPush({
+      id: 'wg_' + groupJid + '_' + at,
+      app: 'whatsapp_group',
+      line: 'المجمع',
+      group: groupName || '',
+      groupJid,
+      from: (name || '') + (phone ? ' (' + phone + ')' : ''),
+      senderName: name || '',
+      phone: phone || '',
+      text: text || '',
+      media: mediaOut ? (mediaOut.kind === 'image' ? '[صورة]' : '[مرفق]') : '',
+      mediaLabel: mediaOut ? (mediaOut.kind === 'image' ? '[صورة]' : '[مرفق]') : '',
+      mediaUrl: mediaOut ? mediaOut.url : '',
+      mediaKind: mediaOut ? mediaOut.kind : '',
+      ver: 'bridge',
+      imageState: mediaOut ? 'session' : 'none',
+      imageSrc: mediaOut ? 'group' : '',
+      imageNote: mediaOut ? ('جروب: ' + (groupName || '')) : '',
+      imageUrl: mediaOut ? mediaOut.url : '',
+      imageAt: mediaOut ? at : 0,
+      imageSize: mediaOut && mediaOut.size ? mediaOut.size : 0,
+      ts: at,
+      at
+    });
+  } catch (e) { logger.warn({ err: e.message }, 'group mirror to inbox failed'); }
+  logger.info({ groupJid, phone, chars: (text || '').length }, 'group message saved');
+}
+
 async function listConversations() {
   const rows = await store.list('inbox_conv_');
   return rows.map((r) => ({
@@ -270,7 +326,8 @@ async function searchAll(q) {
 const wa = createWa({
   store,
   logger,
-  onIncoming: (m) => saveIncoming(m).then(() => cacheBust()).catch((e) => logger.error({ err: e.message }, 'saveIncoming failed'))
+  onIncoming: (m) => saveIncoming(m).then(() => cacheBust()).catch((e) => logger.error({ err: e.message }, 'saveIncoming failed')),
+  onGroupIncoming: (m) => saveGroupIncoming(m).then(() => cacheBust()).catch((e) => logger.error({ err: e.message }, 'saveGroupIncoming failed'))
 });
 
 /* قفل داخل العملية: المؤقت كل ٣ ثواني ومسار الرد بينادوا الدالة في نفس الوقت.
@@ -364,6 +421,14 @@ app.post('/api/pairing/restart', auth, async (req, res) => {
   res.json({ status: s.status, code: s.pairCode, phone: s.pairPhone, pairError: s.pairError || '' });
 });
 app.post('/api/logout', auth, async (req, res) => { await wa.logout(); res.json({ ok: true }); });
+
+app.get('/api/groups', auth, async (req, res) => {
+  try {
+    const groups = await wa.listGroups();
+    res.setHeader('cache-control', 'no-store');
+    res.json({ count: groups.length, groups });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
 
 app.get('/api/conversations', auth, async (req, res) => {
   try {

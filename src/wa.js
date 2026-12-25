@@ -74,7 +74,7 @@ export async function resolveSender(sock, m, store, logger) {
   return { phone: lid, lid, resolved: 'lid-only' };
 }
 
-export function createWa({ store, logger, onIncoming }) {
+export function createWa({ store, logger, onIncoming, onGroupIncoming }) {
   const PAIR_PHONE = (process.env.WA_PHONE || '').replace(/[^0-9]/g, '');
 
   const state = {
@@ -315,7 +315,8 @@ export function createWa({ store, logger, onIncoming }) {
         try {
           if (!m.message || m.key.fromMe) continue;
           const jid = m.key.remoteJid || '';
-          if (jid.endsWith('@g.us') || jid === 'status@broadcast') continue;
+          if (jid === 'status@broadcast' || (jid.endsWith('@broadcast') && !jid.endsWith('@g.us'))) continue;
+          const isGroup = jid.endsWith('@g.us');
           let text = extractText(m.message);
           const media = pickMedia(m.message);
           if (!text && !media) continue;
@@ -325,6 +326,32 @@ export function createWa({ store, logger, onIncoming }) {
               if (buf && buf.length) { media.buffer = buf; media.size = buf.length; }
             } catch (e) { logger.warn({ err: e.message }, 'media download failed'); }
             if (!text) text = media.kind === 'image' ? '[صورة]' : '[مرفق]';
+          }
+          if (isGroup) {
+            /* 1.14: رسائل الجروبات — المرسل هو participant مش remoteJid */
+            const pkey = {
+              remoteJid: m.key.participant || '',
+              senderPn: m.key.participantPn || m.key.senderPn,
+              remoteJidAlt: m.key.participantAlt || m.key.remoteJidAlt
+            };
+            let gwho = { phone: '', lid: '' };
+            try { gwho = await resolveSender(sock, { key: pkey }, store, logger); } catch (e) {}
+            const gid = String(jid).split('@')[0];
+            const gname = await groupSubject(sock, jid);
+            try {
+              await onGroupIncoming({
+                groupJid: gid,
+                groupName: gname,
+                phone: gwho.phone || '',
+                lid: gwho.lid || '',
+                name: (m.pushName || '').trim(),
+                text,
+                media: media && media.buffer ? media : null,
+                at: Number(m.messageTimestamp || Date.now() / 1000) * 1000,
+                id: m.key.id
+              });
+            } catch (e) { logger.error({ err: e.message }, 'group incoming failed'); }
+            continue;
           }
           const who = await resolveSender(sock, m, store, logger);
           if (!who.phone) continue;
@@ -344,6 +371,37 @@ export function createWa({ store, logger, onIncoming }) {
         }
       }
     });
+  }
+
+  /* اسم الجروب مع كاش ٦ ساعات */
+  const GRP_PREFIX = 'grp_meta_';
+  async function groupSubject(sock, jid) {
+    const gid = String(jid).split('@')[0];
+    try {
+      const row = await store.get(GRP_PREFIX + gid);
+      if (row && row.subject && Date.now() - (row.at || 0) < 6 * 3600 * 1000) return row.subject;
+    } catch (e) {}
+    try {
+      const md = await sock.groupMetadata(jid);
+      const subject = (md && md.subject) || '';
+      if (subject) { try { await store.put(GRP_PREFIX + gid, { subject, at: Date.now() }); } catch (e) {} }
+      return subject || gid;
+    } catch (e) { return gid; }
+  }
+
+  /* كل الجروبات اللي الرقم عضو فيها */
+  async function listGroups() {
+    if (!state.sock || state.status !== 'connected') throw new Error('whatsapp_not_connected');
+    const all = await state.sock.groupFetchAllParticipating();
+    const out = Object.entries(all || {}).map(([jid, g]) => ({
+      jid,
+      id: String(jid).split('@')[0],
+      name: (g && g.subject) || '',
+      participants: Array.isArray(g && g.participants) ? g.participants.length : 0,
+      announce: Boolean(g && g.announce)
+    }));
+    for (const g of out) { try { await store.put(GRP_PREFIX + g.id, { subject: g.name, at: Date.now() }); } catch (e) {} }
+    return out.sort((a, b) => String(a.name).localeCompare(String(b.name), 'ar'));
   }
 
   /* نوع المرفق + اسمه من الرسالة الواردة */
@@ -472,5 +530,5 @@ export function createWa({ store, logger, onIncoming }) {
     return snapshot();
   }
 
-  return { snapshot, sendText, sendMedia, checkNumber, logout, connect, requestNewPairingCode };
+  return { snapshot, sendText, sendMedia, checkNumber, logout, connect, requestNewPairingCode, listGroups };
 }
