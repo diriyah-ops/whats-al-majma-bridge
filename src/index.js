@@ -117,20 +117,33 @@ function makeLink(kind, ref) {
 }
 
 /* نرفع المرفق على تخزين Supabase ونرجّع رابط عام يفتح من التطبيق */
-async function uploadMedia(buffer, mimetype, fileName) {
+async function uploadMediaFull(buffer, mimetype, fileName) {
   const safe = String(fileName || 'file').replace(/[^\w.\-]+/g, '_').slice(-60) || 'file';
   const path = Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '-' + safe;
   const { error } = await supabase.storage.from(MEDIA_BUCKET).upload(path, buffer, { contentType: mimetype || 'application/octet-stream', upsert: true });
   if (error) throw new Error('upload_failed: ' + error.message);
-  return makeLink('s', path);
+  /* نسخة احتياطية تانية لنفس الملف — مفيش أي كود بيمسح الميديا */
+  let backup = '';
+  try {
+    const bpath = 'backup/' + path;
+    const r2 = await supabase.storage.from(MEDIA_BUCKET).upload(bpath, buffer, { contentType: mimetype || 'application/octet-stream', upsert: true });
+    if (!r2.error) backup = makeLink('s', bpath);
+    else logger.warn({ err: r2.error.message }, 'media backup failed');
+  } catch (e) { logger.warn({ err: e.message }, 'media backup failed'); }
+  return { url: makeLink('s', path), backup, path };
+}
+
+async function uploadMedia(buffer, mimetype, fileName) {
+  const r = await uploadMediaFull(buffer, mimetype, fileName);
+  return r.url;
 }
 
 async function saveIncoming({ phone, name, text, at, lid, media }) {
   let mediaOut = null;
   if (media && media.buffer) {
     try {
-      const url = await uploadMedia(media.buffer, media.mimetype, media.fileName);
-      mediaOut = { url, mimetype: media.mimetype || '', fileName: media.fileName || '', kind: media.kind || '', size: media.size || media.buffer.length };
+      const up = await uploadMediaFull(media.buffer, media.mimetype, media.fileName);
+      mediaOut = { url: up.url, backupUrl: up.backup, path: up.path, mimetype: media.mimetype || '', fileName: media.fileName || '', kind: media.kind || '', size: media.size || media.buffer.length };
     } catch (e) { logger.warn({ err: e.message }, 'incoming media upload failed'); }
   }
   const convId = 'inbox_conv_' + phone;
@@ -184,8 +197,8 @@ async function saveGroupIncoming({ groupJid, groupName, phone, name, text, at, m
   let mediaOut = null;
   if (media && media.buffer) {
     try {
-      const url = await uploadMedia(media.buffer, media.mimetype, media.fileName);
-      mediaOut = { url, mimetype: media.mimetype || '', fileName: media.fileName || '', kind: media.kind || '', size: media.size || media.buffer.length };
+      const up = await uploadMediaFull(media.buffer, media.mimetype, media.fileName);
+      mediaOut = { url: up.url, backupUrl: up.backup, path: up.path, mimetype: media.mimetype || '', fileName: media.fileName || '', kind: media.kind || '', size: media.size || media.buffer.length };
     } catch (e) { logger.warn({ err: e.message }, 'group media upload failed'); }
   }
   const convId = 'inbox_conv_g' + groupJid;
@@ -327,7 +340,16 @@ const wa = createWa({
   store,
   logger,
   onIncoming: (m) => saveIncoming(m).then(() => cacheBust()).catch((e) => logger.error({ err: e.message }, 'saveIncoming failed')),
-  onGroupIncoming: (m) => saveGroupIncoming(m).then(() => cacheBust()).catch((e) => logger.error({ err: e.message }, 'saveGroupIncoming failed'))
+  onGroupIncoming: (m) => saveGroupIncoming(m).then(() => cacheBust()).catch((e) => logger.error({ err: e.message }, 'saveGroupIncoming failed')),
+  onAlert: (a) => notifPush({
+    id: 'alert_' + a.at,
+    app: 'bridge_alert',
+    line: 'المجمع',
+    from: 'بريدج واتساب',
+    text: 'انقطاع جلسة واتساب: ' + (a.code || '') + ' ' + (a.reason || ''),
+    media: '', mediaLabel: '', ver: 'bridge', imageState: 'none', imageSrc: '',
+    phone: 'session:' + (a.me || ''), ts: a.at, at: a.at
+  }).catch((e) => logger.warn({ err: e.message }, 'alert push failed'))
 });
 
 /* قفل داخل العملية: المؤقت كل ٣ ثواني ومسار الرد بينادوا الدالة في نفس الوقت.
@@ -893,7 +915,10 @@ app.post('/api/notif', async (req, res) => {
     try {
       const buf = Buffer.from(b.image, 'base64');
       if (buf.length > 0 && buf.length <= 8 * 1024 * 1024) {
-        entry.imageUrl = await uploadMedia(buf, String(b.imageType || 'image/jpeg'), 'notif-' + entry.id + '.jpg');
+        const upN = await uploadMediaFull(buf, String(b.imageType || 'image/jpeg'), 'notif-' + entry.id + '.jpg');
+        entry.imageUrl = upN.url;
+        entry.imageBackup = upN.backup;
+        entry.imagePath = upN.path;
         entry.imageBytes = buf.length;
         /* الصورة نفسها بقت في media كرابط كامل يفتح على طول */
         entry.media = entry.imageUrl;
@@ -980,9 +1005,11 @@ app.listen(PORT, () => {
   /* ping داخلي كل ٩ دقايق عشان الخدمة المجانية ما تنامش وسط رفع ميديا */
   const selfUrl = process.env.RENDER_EXTERNAL_URL || process.env.SELF_URL;
   if (selfUrl) {
-    setInterval(() => {
-      fetch(selfUrl.replace(/\/$/, '') + '/api/health').catch(() => {});
-    }, 9 * 60 * 1000);
+    const ping = () => fetch(selfUrl.replace(/\/$/, '') + '/api/health').then((r) => r.json())
+      .then((j) => logger.info({ wa: j.status, connected: j.connected }, 'keep-alive ping'))
+      .catch((e) => logger.warn({ err: e.message }, 'keep-alive ping failed'));
+    ping();
+    setInterval(ping, 5 * 60 * 1000);
   }
 });
 setInterval(() => { flushOutbox().catch((e) => logger.error({ err: e.message }, 'flushOutbox failed')); }, Number(OUTBOX_POLL_MS));

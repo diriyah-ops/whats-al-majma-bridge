@@ -74,7 +74,7 @@ export async function resolveSender(sock, m, store, logger) {
   return { phone: lid, lid, resolved: 'lid-only' };
 }
 
-export function createWa({ store, logger, onIncoming, onGroupIncoming }) {
+export function createWa({ store, logger, onIncoming, onGroupIncoming, onAlert }) {
   const PAIR_PHONE = (process.env.WA_PHONE || '').replace(/[^0-9]/g, '');
 
   const state = {
@@ -86,6 +86,8 @@ export function createWa({ store, logger, onIncoming, onGroupIncoming }) {
     pairAt: 0,
     me: '',
     lastError: '',
+    lastCloseAt: 0,
+    lastCloseCode: '',
     startedAt: Date.now()
   };
 
@@ -271,6 +273,11 @@ export function createWa({ store, logger, onIncoming, onGroupIncoming }) {
           paired: Boolean(state.me || (auth && auth.state && auth.state.creds && auth.state.creds.registered)),
           attempt: reconnectAttempts + 1
         }).catch(() => {});
+        state.lastCloseAt = Date.now();
+        state.lastCloseCode = String(code || reason || '');
+        if (typeof onAlert === 'function') {
+          try { onAlert({ code: Number(code) || 0, reason: String(reason).slice(0, 160), at: Date.now(), me: state.me }); } catch (e) {}
+        }
         const qrEnded = /QR refs attempts ended/i.test(reason);
         // After a successful pairing the QR generator may still fire; that is not a logout.
         if (qrEnded && (state.me || auth.state.creds.registered)) {
@@ -289,7 +296,8 @@ export function createWa({ store, logger, onIncoming, onGroupIncoming }) {
         if (!stopped) {
           clearTimeout(reconnectTimer);
           reconnectAttempts += 1;
-          const waitMs = Math.min(180000, 15000 * reconnectAttempts);
+          /* exponential backoff: 15s, 30s, 60s, 120s, وبعدها 180s كحد أقصى */
+          const waitMs = Math.min(180000, 15000 * Math.pow(2, Math.max(0, reconnectAttempts - 1)));
           reconnectTimer = setTimeout(() => { connect().catch((e) => logger.error({ err: e.message }, 'reconnect failed')); }, waitMs);
         }
       }
@@ -525,6 +533,9 @@ export function createWa({ store, logger, onIncoming, onGroupIncoming }) {
       pairError: state.pairError || '',
       pairing: pairingInfo(),
       error: state.lastError,
+      lastCloseAt: state.lastCloseAt || 0,
+      lastCloseCode: state.lastCloseCode || '',
+      downForSec: state.status === 'connected' ? 0 : Math.round((Date.now() - (state.lastCloseAt || state.startedAt)) / 1000),
       uptimeSec: Math.round((Date.now() - state.startedAt) / 1000)
     };
   }
