@@ -105,16 +105,24 @@ export function createWa({ store, logger, onIncoming }) {
   const AUTO_PAIR_FAST_TRIES = 12;
   const autoPair = { busy: false, attempts: 0, nextAt: 0, lastAt: 0, note: '', lastCode: '' };
 
+  let downSince = 0;                 // أول لحظة الجلسة بقت مش متصلة
+  const DOWN_GRACE_MS = 6 * 60000;   // بعد ٦ دقايق قطع متواصل نعتبرها ميتة
+
   function sessionDown() {
-    if (state.status === 'connected') return false;
+    if (state.status === 'connected') { downSince = 0; return false; }
+    if (!downSince) downSince = Date.now();
     if (state.status === 'logged_out') return true;
-    return String(state.lastError || '') === '401';
+    if (String(state.lastError || '') === '401') return true;
+    /* 428/440/515 متكررة من غير ما الاتصال يفتح = الجلسة بقت تالفة */
+    const stuck = /^(428|440|515)$/.test(String(state.lastError || ''));
+    return stuck && (Date.now() - downSince) > DOWN_GRACE_MS;
   }
 
   async function autoPairTick() {
     if (!AUTO_PAIR || stopped || autoPair.busy) return;
     if (!sessionDown()) { if (autoPair.attempts) { autoPair.attempts = 0; autoPair.nextAt = 0; } return; }
-    const fresh = state.status === 'pairing' && state.pairAt && (Date.now() - state.pairAt) < AUTO_PAIR_FAST_MS;
+    /* ما نلمسش السوكيت طول ما فيه كود لسه ممكن حد يدخله (دقيقتين) */
+    const fresh = state.status === 'pairing' && state.pairAt && (Date.now() - state.pairAt) < 120000;
     if (fresh) return;
     if (autoPair.nextAt && Date.now() < autoPair.nextAt) return;
     autoPair.busy = true;

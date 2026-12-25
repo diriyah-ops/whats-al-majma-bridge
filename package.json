@@ -14,10 +14,10 @@
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.4",
-    "baileys": "^7.2.2",
+    "baileys": "^7.3.1",
     "express": "^4.21.2",
+    "jimp": "^1.6.1",
     "pino": "^9.5.0",
-    "qrcode": "^1.5.4",
-    "jimp": "^1.6.1"
+    "qrcode": "^1.5.4"
   }
 }
