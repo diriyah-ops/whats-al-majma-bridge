@@ -431,6 +431,10 @@ app.use((req, res, next) => {
   next();
 });
 
+/* البريدج مايقفلش لو حصل خطأ في وعد أو استثناء غير متوقع */
+process.on('unhandledRejection', (e) => { try { logger.error({ err: String((e && e.message) || e) }, 'unhandledRejection'); } catch (_) {} });
+process.on('uncaughtException', (e) => { try { logger.error({ err: String((e && e.message) || e) }, 'uncaughtException'); } catch (_) {} });
+
 const auth = (req, res, next) => {
   if (req.get('x-staff-token') !== STAFF_TOKEN) return res.status(401).json({ error: 'unauthorized' });
   next();
@@ -452,9 +456,11 @@ app.get('/api/pairing/auto', auth, (req, res) => {
   const s = wa.snapshot();
   res.json({ status: s.status, connected: s.connected, pairing: s.pairing });
 });
-app.post('/api/pairing/restart', auth, async (req, res) => {
-  const s = await wa.requestNewPairingCode(req.query.slot || 1);
-  res.json({ slot: s.slot, status: s.status, code: s.pairCode, phone: s.pairPhone, pairError: s.pairError || '' });
+app.post('/api/pairing/restart', auth, (req, res) => {
+  /* fire-and-forget: الطلب بيرجع فورًا عشان ما يتخطاش مهلة الـproxy، والكود يتقري من /api/pairing */
+  const slot = Number(req.query.slot) || 1;
+  res.json({ started: true, slot });
+  wa.requestNewPairingCode(slot).catch((e) => logger.error({ err: e.message, slot }, 'pairing restart failed'));
 });
 app.post('/api/logout', auth, async (req, res) => { await wa.logout(req.query.slot || 1); res.json({ ok: true }); });
 
