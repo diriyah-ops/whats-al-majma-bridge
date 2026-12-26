@@ -74,7 +74,7 @@ export async function resolveSender(sock, m, store, logger) {
   return { phone: lid, lid, resolved: 'lid-only' };
 }
 
-function createSlot({ slot, store, logger, onIncoming, onGroupIncoming, onAlert }) {
+function createSlot({ slot, store, logger, onIncoming, onGroupIncoming, onAlert, onReaction }) {
   const PAIR_PHONE = (process.env.WA_PHONE || '').replace(/[^0-9]/g, '');
 
   const state = {
@@ -339,6 +339,30 @@ function createSlot({ slot, store, logger, onIncoming, onGroupIncoming, onAlert 
       if (type !== 'notify') return;
       for (const m of messages || []) {
         try {
+          /* 1.15: الريأكشن (✅ مثلاً) — كان بيتجاهل خالص، دلوقتي بيتسجل */
+          if (m.message && m.message.reactionMessage) {
+            const rm = m.message.reactionMessage;
+            const targetId = rm.key && rm.key.id;
+            if (targetId && typeof onReaction === 'function') {
+              const jidR = m.key.remoteJid || (rm.key && rm.key.remoteJid) || '';
+              const isGroupR = String(jidR).endsWith('@g.us');
+              let whoR = { phone: '' };
+              try { whoR = await resolveSender(sock, m, store, logger); } catch (e) {}
+              try {
+                await onReaction({
+                  targetId: String(targetId),
+                  emoji: String(rm.text || ''),
+                  fromMe: Boolean(m.key.fromMe),
+                  phone: whoR.phone || jidPhone(jidR) || '',
+                  name: (m.pushName || '').trim(),
+                  groupJid: isGroupR ? String(jidR).split('@')[0] : '',
+                  jid: String(jidR),
+                  at: Number(rm.senderTimestampMs) || Number(m.messageTimestamp || 0) * 1000 || Date.now()
+                });
+              } catch (e) { logger.error({ err: e.message }, 'reaction handling failed'); }
+            }
+            continue;
+          }
           if (!m.message || m.key.fromMe) continue;
           const jid = m.key.remoteJid || '';
           if (jid === 'status@broadcast' || (jid.endsWith('@broadcast') && !jid.endsWith('@g.us'))) continue;
@@ -526,6 +550,14 @@ function createSlot({ slot, store, logger, onIncoming, onGroupIncoming, onAlert 
     return state.sock.sendMessage(jid, { text });
   }
 
+  /* ريأكشن من رقم المجمع على رسالة (مثلاً ✅ على صورة اتسجلت) */
+  async function sendReaction({ jid, msgId, emoji = '✅', fromMe = true }) {
+    if (!state.sock || state.status !== 'connected') throw new Error('whatsapp_not_connected');
+    if (!jid || !msgId) throw new Error('bad_args');
+    await state.sock.sendMessage(jid, { react: { text: String(emoji), key: { remoteJid: String(jid), fromMe: Boolean(fromMe), id: String(msgId) } } });
+    return { ok: true };
+  }
+
   async function logout() {
     try { if (state.sock) await state.sock.logout(); } catch (e) { logger.warn({ err: e.message }, 'logout call failed'); }
     if (auth) await auth.clear();
@@ -579,19 +611,19 @@ function createSlot({ slot, store, logger, onIncoming, onGroupIncoming, onAlert 
     return snapshot();
   }
 
-  return { slot, snapshot, sendText, sendMedia, checkNumber, logout, connect, requestNewPairingCode, listGroups, debugGroups, tick: autoPairTick };
+  return { slot, snapshot, sendText, sendMedia, sendReaction, checkNumber, logout, connect, requestNewPairingCode, listGroups, debugGroups, tick: autoPairTick };
 }
 
 /* ===== مدير الجلسات: ٤ جلسات مستقلة على نفس الرقم =====
  * كل جلسة ليها اعتمادها وكود ربطها؛ أي رسالة بتتخصم مرة واحدة بالـID؛
  * الإنذار بيتبعت بس لما كل الجلسات تقع. */
-export function createWa({ store, logger, onIncoming, onGroupIncoming, onAlert }) {
+export function createWa({ store, logger, onIncoming, onGroupIncoming, onAlert, onReaction }) {
   /* جلستان (1 و2) — ٣ و٤ تتفتح بـWA_SLOTS صراحة */
   const SLOT_COUNT = Math.min(4, Math.max(1, Number(process.env.WA_SLOTS || 2)));
   const slots = [];
   for (let i = 1; i <= SLOT_COUNT; i++) {
     slots.push(createSlot({
-      slot: i, store, logger, onIncoming, onGroupIncoming,
+      slot: i, store, logger, onIncoming, onGroupIncoming, onReaction,
       onAlert: (a) => {
         try {
           if (!slots.some((s) => s.snapshot().connected) && typeof onAlert === 'function') onAlert({ ...a, slot: i });
@@ -636,6 +668,7 @@ export function createWa({ store, logger, onIncoming, onGroupIncoming, onAlert }
     slot: (n) => pick(n).snapshot(),
     sendText: (...a) => active().sendText(...a),
     sendMedia: (...a) => active().sendMedia(...a),
+    sendReaction: (...a) => active().sendReaction(...a),
     checkNumber: (...a) => active().checkNumber(...a),
     listGroups: (...a) => active().listGroups(...a),
     debugGroups: (...a) => active().debugGroups(...a),

@@ -178,6 +178,8 @@ async function saveIncoming({ phone, name, text, at, lid, media, id }) {
   const row = { conv: convId, dir: 'in', text, at, by: '', ch: 'whatsapp', sent: true };
   if (mediaOut) row.media = mediaOut;
   await store.put('inbox_msg_' + phone + '_' + at, row);
+  /* 1.15: ربط معرّف رسالة واتساب بصفّها عشان الريأكشن يوصلها */
+  if (id) { try { await store.put('msgid_' + id, { row: 'inbox_msg_' + phone + '_' + at, conv: convId, at, kind: mediaOut ? mediaOut.kind : '' }); } catch (e) {} }
   /* 1.14: نفس رسالة الجلسة تتحفظ كمان في /api/inbox عشان وكيل القارئ يقرأ من مكان واحد */
   try {
     await notifPush({
@@ -233,6 +235,7 @@ async function saveGroupIncoming({ groupJid, groupName, phone, name, text, at, m
   const row = { conv: convId, dir: 'in', text, at, by: (name || phone || ''), ch: 'whatsapp', sent: true, group: groupName || '', from: name || '', phone: phone || '' };
   if (mediaOut) row.media = mediaOut;
   await store.put('inbox_msg_g' + groupJid + '_' + at, row);
+  if (id) { try { await store.put('msgid_' + id, { row: 'inbox_msg_g' + groupJid + '_' + at, conv: convId, at, kind: mediaOut ? mediaOut.kind : '' }); } catch (e) {} }
   try {
     await notifPush({
       id: 'wg_' + groupJid + '_' + at,
@@ -262,6 +265,41 @@ async function saveGroupIncoming({ groupJid, groupName, phone, name, text, at, m
   logger.info({ groupJid, phone, chars: (text || '').length }, 'group message saved');
 }
 
+/* 1.15: تخزين الريأكشن على الرسالة نفسها + إشعار في /api/inbox */
+async function saveReaction(r) {
+  const target = r && r.targetId ? await store.get('msgid_' + r.targetId) : null;
+  const at = Number(r.at) || Date.now();
+  const who = r.fromMe ? (r.phone || 'session') : (r.phone || r.name || 'unknown');
+  if (target && target.row) {
+    const row = (await store.get(target.row)) || {};
+    const list = Array.isArray(row.reactions) ? row.reactions.slice(-20) : [];
+    const keep = list.filter((x) => String(x.by) !== String(who));
+    keep.push({ emoji: String(r.emoji || ''), by: who, name: r.name || '', fromMe: Boolean(r.fromMe), at });
+    row.reactions = keep;
+    await store.put(target.row, row);
+  }
+  try {
+    await notifPush({
+      id: 'wr_' + r.targetId + '_' + who,
+      app: 'whatsapp_reaction',
+      line: 'المجمع',
+      from: r.name || who,
+      groupJid: r.groupJid || '',
+      text: (r.emoji ? r.emoji : '(مسح الريأكشن)') + (target && target.at ? ' على رسالة ' + new Date(target.at).toISOString().slice(11, 16) : ''),
+      media: '', mediaLabel: '', ver: 'bridge', imageState: 'none', imageSrc: '',
+      emoji: String(r.emoji || ''),
+      fromMe: Boolean(r.fromMe),
+      targetId: String(r.targetId || ''),
+      targetRow: (target && target.row) || '',
+      targetAt: (target && target.at) || 0,
+      targetKind: (target && target.kind) || '',
+      phone: r.phone || '',
+      ts: at, at
+    });
+  } catch (e) { logger.warn({ err: e.message }, 'reaction push failed'); }
+  return { stored: Boolean(target && target.row), target: (target && target.row) || '' };
+}
+
 async function listConversations() {
   const rows = await store.list('inbox_conv_');
   return rows.map((r) => ({
@@ -276,7 +314,8 @@ async function listConversations() {
 const mapMsg = (r) => ({
   id: r.id, conv: r.data.conv, dir: r.data.dir, text: r.data.text, at: Number(r.data.at) || 0,
   by: r.data.by || '', ch: 'whatsapp', sent: r.data.sent !== false,
-  media: r.data.media || null
+  media: r.data.media || null,
+  reactions: Array.isArray(r.data.reactions) ? r.data.reactions : []
 });
 
 /* آخر N رسالة بس — بالمعرّف (مفتاح أساسي) مش بفلترة jsonb، فبتفضل سريعة مع آلاف الرسايل */
@@ -355,6 +394,7 @@ const wa = createWa({
   logger,
   onIncoming: (m) => saveIncoming(m).then(() => cacheBust()).catch((e) => logger.error({ err: e.message }, 'saveIncoming failed')),
   onGroupIncoming: (m) => saveGroupIncoming(m).then(() => cacheBust()).catch((e) => logger.error({ err: e.message }, 'saveGroupIncoming failed')),
+  onReaction: (r) => saveReaction(r).then(() => cacheBust()).catch((e) => logger.error({ err: e.message }, 'saveReaction failed')),
   onAlert: (a) => notifPush({
     id: 'alert_' + a.at,
     app: 'bridge_alert',
@@ -443,7 +483,7 @@ const auth = (req, res, next) => {
 app.get('/api/health', (req, res) => {
   /* عام: من غير كود الربط ولا أي سر */
   const s = wa.snapshot();
-  res.json({ ok: true, status: s.status, connected: s.connected, number: s.number, uptimeSec: s.uptimeSec, error: s.error, pairingNeeded: !!(s.pairing && s.pairing.needed) });
+  res.json({ ok: true, ver: '1.15', status: s.status, connected: s.connected, number: s.number, uptimeSec: s.uptimeSec, error: s.error, pairingNeeded: !!(s.pairing && s.pairing.needed) });
 });
 app.get('/api/status', auth, (req, res) => res.json(wa.snapshot()));
 app.get('/api/qr', auth, (req, res) => { const s = wa.slot(req.query.slot || 1); res.json({ status: s.status, connected: s.connected, number: s.number, qr: s.qr, qrAt: s.qrAt, pairCode: s.pairCode, pairAt: s.pairAt }); });
@@ -800,6 +840,34 @@ app.post('/api/reply', auth, async (req, res) => {
 
 /* فحص شبكة مؤقت: هل سيرفرات ميديا واتساب توصل من هنا؟ */
 /* أسباب قطع الاتصال بواتساب (آخر ٤٠ حدث) */
+/* 1.15: ريأكشنات محفوظة لمحادثة */
+app.get('/api/reactions', auth, async (req, res) => {
+  const conv = String(req.query.conv || '');
+  if (!conv.startsWith('inbox_conv_')) return res.status(400).json({ error: 'bad_conv' });
+  try {
+    const out = await listMessages(conv, { limit: req.query.limit || 100 });
+    const rows = (out.messages || []).filter((m) => Array.isArray(m.reactions) && m.reactions.length);
+    res.setHeader('cache-control', 'no-store');
+    res.json({ count: rows.length, messages: rows });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+/* 1.15: ريأكشن من رقم المجمع (✅ على صورة) — للاختبار وللتعليم على المسجَّل */
+app.post('/api/react', auth, async (req, res) => {
+  const b = req.body || {};
+  const conv = String(b.conv || '');
+  const msgId = String(b.msgId || '');
+  const emoji = String(b.emoji || '✅');
+  if (!conv.startsWith('inbox_conv_')) return res.status(400).json({ error: 'bad_conv' });
+  if (!msgId) return res.status(400).json({ error: 'bad_msgid' });
+  try {
+    const phonePart = conv.replace('inbox_conv_', '');
+    const jid = phonePart.startsWith('g') ? phonePart.slice(1) + '@g.us' : phonePart + '@s.whatsapp.net';
+    const r = await wa.sendReaction({ jid, msgId, emoji });
+    res.json({ ok: true, ...r, jid });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 app.get('/api/diag', auth, async (req, res) => {
   try {
     const n = Math.max(1, Number(req.query.slot) || 1);
