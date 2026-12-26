@@ -127,7 +127,8 @@ function createSlot({ slot, store, logger, onIncoming, onGroupIncoming, onAlert 
     if (slot !== 1 && Date.now() < pairKeepUntil) {
       if (state.status === 'connected') { pairKeepUntil = 0; return; }
       const ageSec = state.pairAt ? (Date.now() - state.pairAt) / 1000 : 999;
-      if (state.status === 'pairing' && ageSec < 55) return;
+      /* ما نلمسش السوكيت ٣ دقايق بعد إصدار الكود عشان اللي بيدخله يلحق يكمّل الربط */
+      if (state.status === 'pairing' && ageSec < 180) return;
       autoPair.busy = true;
       try { await requestNewPairingCode(); } catch (e) {} finally { autoPair.busy = false; }
       return;
