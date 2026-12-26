@@ -586,7 +586,8 @@ function createSlot({ slot, store, logger, onIncoming, onGroupIncoming, onAlert 
  * كل جلسة ليها اعتمادها وكود ربطها؛ أي رسالة بتتخصم مرة واحدة بالـID؛
  * الإنذار بيتبعت بس لما كل الجلسات تقع. */
 export function createWa({ store, logger, onIncoming, onGroupIncoming, onAlert }) {
-  const SLOT_COUNT = Math.min(4, Math.max(1, Number(process.env.WA_SLOTS || 4)));
+  /* جلسة واحدة افتراضيًا — الجلسات الإضافية تتفتح بـWA_SLOTS صراحة */
+  const SLOT_COUNT = Math.min(4, Math.max(1, Number(process.env.WA_SLOTS || 1)));
   const slots = [];
   for (let i = 1; i <= SLOT_COUNT; i++) {
     slots.push(createSlot({
