@@ -5,10 +5,12 @@
  */
 import { initAuthCreds } from 'baileys';
 
-const CREDS_ID = 'wa_auth_creds';
-const keyId = (type, id) => `wa_auth_k_${type}_${id}`;
+/* slot 1 keeps the original ids so the live session is never disturbed */
+export async function useStoreAuthState(store, logger, slot = 1) {
+  const n = Number(slot) || 1;
+  const CREDS_ID = n === 1 ? 'wa_auth_creds' : `wa_auth_creds_${n}`;
+  const keyId = (type, id) => (n === 1 ? `wa_auth_k_${type}_${id}` : `wa_auth_k${n}_${type}_${id}`);
 
-export async function useStoreAuthState(store, logger) {
   const storedCreds = await store.readSealed(CREDS_ID);
   const creds = storedCreds || initAuthCreds();
 

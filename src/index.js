@@ -138,7 +138,20 @@ async function uploadMedia(buffer, mimetype, fileName) {
   return r.url;
 }
 
-async function saveIncoming({ phone, name, text, at, lid, media }) {
+/* رسالة واحدة = صف واحد مهما وصلت من كذا جلسة */
+async function seenBefore(id) {
+  if (!id) return false;
+  const k = 'seen_msg_' + String(id).slice(0, 120);
+  try {
+    const row = await store.get(k);
+    if (row) return true;
+    await store.put(k, { at: Date.now() });
+  } catch (e) { return false; }
+  return false;
+}
+
+async function saveIncoming({ phone, name, text, at, lid, media, id }) {
+  if (await seenBefore(id)) { logger.info({ id, phone }, 'duplicate message skipped'); return; }
   let mediaOut = null;
   if (media && media.buffer) {
     try {
@@ -193,7 +206,8 @@ async function saveIncoming({ phone, name, text, at, lid, media }) {
 }
 
 /* 1.14: رسائل الجروبات — تتحفظ في محادثة جروب وتتنسخ في /api/inbox بـapp=whatsapp_group */
-async function saveGroupIncoming({ groupJid, groupName, phone, name, text, at, media }) {
+async function saveGroupIncoming({ groupJid, groupName, phone, name, text, at, media, id }) {
+  if (await seenBefore(id)) { logger.info({ id, groupJid }, 'duplicate group message skipped'); return; }
   let mediaOut = null;
   if (media && media.buffer) {
     try {
@@ -428,9 +442,9 @@ app.get('/api/health', (req, res) => {
   res.json({ ok: true, status: s.status, connected: s.connected, number: s.number, uptimeSec: s.uptimeSec, error: s.error, pairingNeeded: !!(s.pairing && s.pairing.needed) });
 });
 app.get('/api/status', auth, (req, res) => res.json(wa.snapshot()));
-app.get('/api/qr', auth, (req, res) => { const s = wa.snapshot(); res.json({ status: s.status, connected: s.connected, number: s.number, qr: s.qr, qrAt: s.qrAt, pairCode: s.pairCode, pairAt: s.pairAt }); });
+app.get('/api/qr', auth, (req, res) => { const s = wa.slot(req.query.slot || 1); res.json({ status: s.status, connected: s.connected, number: s.number, qr: s.qr, qrAt: s.qrAt, pairCode: s.pairCode, pairAt: s.pairAt }); });
 app.get('/api/pairing', auth, (req, res) => {
-  const s = wa.snapshot();
+  const s = wa.slot(req.query.slot || 1);
   const ageSec = s.pairAt ? Math.round((Date.now() - s.pairAt) / 1000) : null;
   res.json({ status: s.status, connected: s.connected, number: s.number, phone: s.pairPhone, code: s.pairCode, pairError: s.pairError || '', ageSec, expiresInSec: s.pairAt ? Math.max(0, 90 - ageSec) : null, pairing: s.pairing });
 });
@@ -439,10 +453,12 @@ app.get('/api/pairing/auto', auth, (req, res) => {
   res.json({ status: s.status, connected: s.connected, pairing: s.pairing });
 });
 app.post('/api/pairing/restart', auth, async (req, res) => {
-  const s = await wa.requestNewPairingCode();
-  res.json({ status: s.status, code: s.pairCode, phone: s.pairPhone, pairError: s.pairError || '' });
+  const s = await wa.requestNewPairingCode(req.query.slot || 1);
+  res.json({ slot: s.slot, status: s.status, code: s.pairCode, phone: s.pairPhone, pairError: s.pairError || '' });
 });
-app.post('/api/logout', auth, async (req, res) => { await wa.logout(); res.json({ ok: true }); });
+app.post('/api/logout', auth, async (req, res) => { await wa.logout(req.query.slot || 1); res.json({ ok: true }); });
+
+app.get('/api/slots', auth, (req, res) => res.json({ slots: wa.slots(), summary: wa.snapshot() }));
 
 app.get('/api/groups/debug', auth, async (req, res) => {
   try { res.json(await wa.debugGroups()); } catch (e) { res.status(500).json({ error: e.message }); }

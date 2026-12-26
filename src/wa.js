@@ -74,10 +74,11 @@ export async function resolveSender(sock, m, store, logger) {
   return { phone: lid, lid, resolved: 'lid-only' };
 }
 
-export function createWa({ store, logger, onIncoming, onGroupIncoming, onAlert }) {
+function createSlot({ slot, store, logger, onIncoming, onGroupIncoming, onAlert }) {
   const PAIR_PHONE = (process.env.WA_PHONE || '').replace(/[^0-9]/g, '');
 
   const state = {
+    slot,
     sock: null,
     status: 'starting',      // starting | pairing | qr | connected | disconnected | logged_out
     qrDataUrl: '',
@@ -176,7 +177,7 @@ export function createWa({ store, logger, onIncoming, onGroupIncoming, onAlert }
   }
 
   /* سجل أسباب قطع الاتصال (آخر ٤٠ حدث) — مشفّر في sl_records، عشان نعرف أكبر سبب للوقوع */
-  const DIAG_ID = 'wa_diag';
+  const DIAG_ID = slot === 1 ? 'wa_diag' : 'wa_diag_' + slot;
   let diagEvents = [];
   let diagLoaded = false;
   async function diagLoad() {
@@ -202,7 +203,7 @@ export function createWa({ store, logger, onIncoming, onGroupIncoming, onAlert }
     const prevSock = state.sock;
     state.sock = null;
     try { if (prevSock) prevSock.end(undefined); } catch {}
-    auth = await useStoreAuthState(store, logger);
+    auth = await useStoreAuthState(store, logger, slot);
     let version;
     try { ({ version } = await fetchLatestBaileysVersion()); } catch { version = undefined; }
 
@@ -540,10 +541,6 @@ export function createWa({ store, logger, onIncoming, onGroupIncoming, onAlert }
     };
   }
 
-  connect().catch((e) => { logger.error({ err: e.message }, 'initial connect failed'); state.status = 'disconnected'; state.lastError = e.message; });
-
-  /* فحص الجلسة كل ١٥ ثانية — الكود يتجدد لوحده لو الاتصال واقع */
-  if (AUTO_PAIR) { const t = setInterval(() => { autoPairTick().catch(() => {}); }, 15000); if (t.unref) t.unref(); }
 
   async function requestNewPairingCode() {
     try { if (state.sock) state.sock.end(undefined); } catch {}
@@ -560,5 +557,67 @@ export function createWa({ store, logger, onIncoming, onGroupIncoming, onAlert }
     return snapshot();
   }
 
-  return { snapshot, sendText, sendMedia, checkNumber, logout, connect, requestNewPairingCode, listGroups, debugGroups };
+  return { slot, snapshot, sendText, sendMedia, checkNumber, logout, connect, requestNewPairingCode, listGroups, debugGroups, tick: autoPairTick };
+}
+
+/* ===== مدير الجلسات: ٤ جلسات مستقلة على نفس الرقم =====
+ * كل جلسة ليها اعتمادها وكود ربطها؛ أي رسالة بتتخصم مرة واحدة بالـID؛
+ * الإنذار بيتبعت بس لما كل الجلسات تقع. */
+export function createWa({ store, logger, onIncoming, onGroupIncoming, onAlert }) {
+  const SLOT_COUNT = Math.min(4, Math.max(1, Number(process.env.WA_SLOTS || 4)));
+  const slots = [];
+  for (let i = 1; i <= SLOT_COUNT; i++) {
+    slots.push(createSlot({
+      slot: i, store, logger, onIncoming, onGroupIncoming,
+      onAlert: (a) => {
+        try {
+          if (!slots.some((s) => s.snapshot().connected) && typeof onAlert === 'function') onAlert({ ...a, slot: i });
+        } catch (e) {}
+      }
+    }));
+  }
+
+  slots.forEach((s) => { s.connect().catch((e) => logger.error({ err: e.message, slot: s.slot }, 'initial connect failed')); });
+  const timer = setInterval(() => { slots.forEach((s) => { s.tick().catch(() => {}); }); }, 15000);
+  if (timer.unref) timer.unref();
+
+  const pick = (n) => slots[Math.min(slots.length, Math.max(1, Number(n) || 1)) - 1];
+  const active = () => slots.find((s) => s.snapshot().connected) || slots[0];
+
+  function snapshot() {
+    const ss = slots.map((s) => s.snapshot());
+    const any = ss.some((x) => x.connected);
+    const p = ss.find((x) => x.connected) || ss[0] || {};
+    return {
+      status: any ? 'connected' : (p.status || 'disconnected'),
+      connected: any,
+      number: p.number || '',
+      qr: p.qr || '', qrAt: p.qrAt || 0,
+      pairCode: p.pairCode || '', pairAt: p.pairAt || 0,
+      pairPhone: p.pairPhone || '', pairError: p.pairError || '',
+      pairing: p.pairing,
+      error: any ? '' : (p.error || ''),
+      lastCloseAt: ss.reduce((m, x) => Math.max(m, x.lastCloseAt || 0), 0),
+      lastCloseCode: p.lastCloseCode || '',
+      downForSec: any ? 0 : (p.downForSec || 0),
+      uptimeSec: p.uptimeSec || 0,
+      slotsOnline: ss.filter((x) => x.connected).length,
+      slotsTotal: ss.length,
+      slots: ss.map((x) => ({ slot: x.slot, status: x.status, connected: x.connected, number: x.number, error: x.error, pairCode: x.pairCode, pairAt: x.pairAt, pairing: x.pairing, lastCloseCode: x.lastCloseCode, downForSec: x.downForSec }))
+    };
+  }
+
+  return {
+    snapshot,
+    slots: () => slots.map((s) => s.snapshot()),
+    slot: (n) => pick(n).snapshot(),
+    sendText: (...a) => active().sendText(...a),
+    sendMedia: (...a) => active().sendMedia(...a),
+    checkNumber: (...a) => active().checkNumber(...a),
+    listGroups: (...a) => active().listGroups(...a),
+    debugGroups: (...a) => active().debugGroups(...a),
+    connect: () => { slots.forEach((s) => s.connect().catch(() => {})); },
+    logout: (n) => pick(n).logout(),
+    requestNewPairingCode: (n) => pick(n).requestNewPairingCode()
+  };
 }
