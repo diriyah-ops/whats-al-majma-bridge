@@ -89,6 +89,7 @@ function createSlot({ slot, store, logger, onIncoming, onGroupIncoming, onAlert,
     lastError: '',
     lastCloseAt: 0,
     lastCloseCode: '',
+    pairedAt: 0,
     startedAt: Date.now()
   };
 
@@ -143,7 +144,9 @@ function createSlot({ slot, store, logger, onIncoming, onGroupIncoming, onAlert,
     autoPair.lastAt = Date.now();
     autoPair.nextAt = Date.now() + (autoPair.attempts <= AUTO_PAIR_FAST_TRIES ? AUTO_PAIR_FAST_MS : AUTO_PAIR_SLOW_MS);
     try {
-      if (autoPair.attempts === 1) {
+      /* 1.17: ممنوع مسح اعتماد اتسجل قريب — المسح كان بيحرق الجلسة الجديدة ويخلي واتساب يرفضها 401 للأبد */
+      const freshPaired = state.pairedAt && (Date.now() - state.pairedAt) < 30 * 60 * 1000;
+      if (autoPair.attempts === 1 && !freshPaired && autoPair.attempts >= 1) {
         autoPair.note = 'clearing dead creds';
         try { if (state.sock) state.sock.end(undefined); } catch (e) {}
         try { if (auth) await auth.clear(); } catch (e) {}
@@ -171,6 +174,8 @@ function createSlot({ slot, store, logger, onIncoming, onGroupIncoming, onAlert,
   function pairingInfo() {
     const ageSec = state.pairAt ? Math.round((Date.now() - state.pairAt) / 1000) : null;
     return {
+      creds: (() => { try { return auth ? auth.meta() : null; } catch (e) { return null; } })(),
+      pairedAt: state.pairedAt || 0,
       needed: state.status !== 'connected',
       auto: AUTO_PAIR,
       status: state.status,
@@ -274,6 +279,7 @@ function createSlot({ slot, store, logger, onIncoming, onGroupIncoming, onAlert,
       }
       if (connection === 'open') {
         reconnectAttempts = 0;
+        try { if (auth && auth.state && auth.state.creds && auth.state.creds.registered && !state.pairedAt) state.pairedAt = Date.now(); } catch (e) {}
         state.status = 'connected';
         state.qrDataUrl = '';
         state.pairCode = '';
@@ -317,7 +323,8 @@ function createSlot({ slot, store, logger, onIncoming, onGroupIncoming, onAlert,
           clearTimeout(reconnectTimer);
           reconnectAttempts += 1;
           /* exponential backoff: 15s, 30s, 60s, 120s, وبعدها 180s كحد أقصى */
-          const waitMs = Math.min(180000, 15000 * Math.pow(2, Math.max(0, reconnectAttempts - 1)));
+          /* 515 = restart required بعد الربط — إعادة اتصال سريعة مش backoff */
+          const waitMs = Number(code) === 515 ? 2000 : Math.min(180000, 15000 * Math.pow(2, Math.max(0, reconnectAttempts - 1)));
           reconnectTimer = setTimeout(() => { connect().catch((e) => logger.error({ err: e.message }, 'reconnect failed')); }, waitMs);
         }
       }

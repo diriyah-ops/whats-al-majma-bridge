@@ -33,9 +33,29 @@ export async function useStoreAuthState(store, logger, slot = 1) {
     }
   };
 
+  /* 1.17: بيانات تشخيصية عن الاعتماد نفسه (بدون أي سر) — بتثبت إن كل سلوت له اعتماد مستقل */
+  const b64 = (v) => {
+    try {
+      if (!v) return '';
+      const buf = Buffer.isBuffer(v) ? v : (v && v.data ? Buffer.from(v.data) : null);
+      return buf ? buf.toString('base64').slice(0, 16) : '';
+    } catch (e) { return ''; }
+  };
+  const meta = () => ({
+    credsId: CREDS_ID,
+    hasStoredCreds: Boolean(storedCreds),
+    registered: Boolean(creds && creds.registered),
+    me: (creds && creds.me && creds.me.id) || '',
+    registrationId: (creds && creds.registrationId) || 0,
+    identityKey: b64(creds && creds.signedIdentityKey && creds.signedIdentityKey.public),
+    noiseKey: b64(creds && creds.noiseKey && creds.noiseKey.public),
+    storedAt: storedCreds ? 'loaded' : 'fresh'
+  });
+
   return {
     state: { creds, keys },
     saveCreds: () => store.writeSealed(CREDS_ID, creds),
-    clear: async () => { await store.del(CREDS_ID); }
+    clear: async () => { await store.del(CREDS_ID); },
+    meta
   };
 }
