@@ -229,7 +229,9 @@ function createSlot({ slot, store, logger, onIncoming, onGroupIncoming, onAlert,
       auth: { creds: auth.state.creds, keys: makeCacheableSignalKeyStore(auth.state.keys, logger) },
       logger,
       printQRInTerminal: false,
-      browser: Browsers ? Browsers.ubuntu('Chrome') : ['Al-Majma', 'Chrome', '1.0'],
+      /* 1.16: بصمة جهاز مختلفة لكل سلوت — نفس البصمة كانت بتخلي واتساب يعتبر السلوتين نفس الجهاز ويطرد التاني بـ401.
+       * slot1 بيفضل على بصمته القديمة بالظبط عشان جلسته الحالية ما تتلمسش. */
+      browser: Browsers ? (slot === 1 ? Browsers.ubuntu('Chrome') : Browsers.ubuntu('Chrome ' + slot)) : ['Al-Majma', 'Chrome', String(slot)],
       markOnline: false,
       syncFullHistory: false,
       generateHighQualityLinkPreview: false
