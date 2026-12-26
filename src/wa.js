@@ -197,6 +197,13 @@ function createSlot({ slot, store, logger, onIncoming, onGroupIncoming, onAlert 
 
   async function connect() {
     if (stopped) return;
+    /* الجلسات ٢..٤ مش بتفتح ولا بتعمل QR لوحدها قبل ما يكون ليها اعتماد أو حد يطلب كود */
+    if (slot !== 1 && !wantPair) {
+      try {
+        const saved = await store.readSealed(slot === 1 ? 'wa_auth_creds' : 'wa_auth_creds_' + slot);
+        if (!saved) { state.status = 'idle'; return; }
+      } catch (e) {}
+    }
     /* إصلاح 2026-12-18: اقفل الاتصال القديم وامنع مؤقت إعادة الاتصال قبل فتح واحد جديد.
      * من غير كده كان بيبقى فيه اتصالين على نفس الجلسة، وواتساب يرفضهم بالتناوب (440). */
     clearTimeout(reconnectTimer);
