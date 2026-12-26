@@ -586,8 +586,8 @@ function createSlot({ slot, store, logger, onIncoming, onGroupIncoming, onAlert 
  * كل جلسة ليها اعتمادها وكود ربطها؛ أي رسالة بتتخصم مرة واحدة بالـID؛
  * الإنذار بيتبعت بس لما كل الجلسات تقع. */
 export function createWa({ store, logger, onIncoming, onGroupIncoming, onAlert }) {
-  /* جلسة واحدة بس — أي جلسة إضافية تتفتح بـWA_SLOTS صراحة (قرار 26/12: slot2 مقفول) */
-  const SLOT_COUNT = Math.min(4, Math.max(1, Number(process.env.WA_SLOTS || 1)));
+  /* جلستان (1 و2) — ٣ و٤ تتفتح بـWA_SLOTS صراحة */
+  const SLOT_COUNT = Math.min(4, Math.max(1, Number(process.env.WA_SLOTS || 2)));
   const slots = [];
   for (let i = 1; i <= SLOT_COUNT; i++) {
     slots.push(createSlot({
@@ -641,6 +641,20 @@ export function createWa({ store, logger, onIncoming, onGroupIncoming, onAlert }
     debugGroups: (...a) => active().debugGroups(...a),
     connect: () => { slots.forEach((s) => s.connect().catch(() => {})); },
     logout: (n) => pick(n).logout(),
-    requestNewPairingCode: (n) => pick(n).requestNewPairingCode({ keepMs: 20 * 60000 })
+    requestNewPairingCode: (n) => pick(n).requestNewPairingCode({ keepMs: 20 * 60000 }),
+    /* مسح اعتماد جلسة بالكامل (creds + كل مفاتيحها) — slot1 محمي */
+    resetSlot: async (n) => {
+      const num = Number(n) || 1;
+      if (num === 1) throw new Error('refuse_slot1');
+      const s = pick(num);
+      try { await s.logout(); } catch (e) {}
+      try { await store.del('wa_auth_creds_' + num); } catch (e) {}
+      let deleted = 0;
+      try {
+        const rows = await store.list('wa_auth_k' + num + '_', {}, { limit: 1000 });
+        for (const r of rows) { try { await store.del(r.id); deleted += 1; } catch (e) {} }
+      } catch (e) {}
+      return { slot: num, deletedKeys: deleted };
+    }
   };
 }

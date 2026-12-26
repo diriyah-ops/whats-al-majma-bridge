@@ -463,6 +463,10 @@ app.post('/api/pairing/restart', auth, (req, res) => {
   wa.requestNewPairingCode(slot).catch((e) => logger.error({ err: e.message, slot }, 'pairing restart failed'));
 });
 app.post('/api/logout', auth, async (req, res) => { await wa.logout(req.query.slot || 1); res.json({ ok: true }); });
+app.post('/api/pairing/reset', auth, async (req, res) => {
+  try { res.json(await wa.resetSlot(req.query.slot || 2)); }
+  catch (e) { res.status(400).json({ error: e.message }); }
+});
 
 app.get('/api/slots', auth, (req, res) => res.json({ slots: wa.slots(), summary: wa.snapshot() }));
 
