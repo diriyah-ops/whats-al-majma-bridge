@@ -792,8 +792,9 @@ app.post('/api/reply', auth, async (req, res) => {
 /* أسباب قطع الاتصال بواتساب (آخر ٤٠ حدث) */
 app.get('/api/diag', auth, async (req, res) => {
   try {
-    const row = await store.readSealed('wa_diag');
-    res.json({ snapshot: wa.snapshot(), diag: row || { events: [] } });
+    const n = Math.max(1, Number(req.query.slot) || 1);
+    const row = await store.readSealed(n === 1 ? 'wa_diag' : 'wa_diag_' + n);
+    res.json({ slot: n, snapshot: wa.snapshot(), diag: row || { events: [] } });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
