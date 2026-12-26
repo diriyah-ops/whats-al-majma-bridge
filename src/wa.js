@@ -123,6 +123,15 @@ function createSlot({ slot, store, logger, onIncoming, onGroupIncoming, onAlert 
 
   async function autoPairTick() {
     if (!AUTO_PAIR || stopped || autoPair.busy) return;
+    /* جلسة اتطلب لها كود: نفضل نجدده (كل ~٦٠ ثانية) لحد ما تتصل أو تنتهي المدة */
+    if (slot !== 1 && Date.now() < pairKeepUntil) {
+      if (state.status === 'connected') { pairKeepUntil = 0; return; }
+      const ageSec = state.pairAt ? (Date.now() - state.pairAt) / 1000 : 999;
+      if (state.status === 'pairing' && ageSec < 55) return;
+      autoPair.busy = true;
+      try { await requestNewPairingCode(); } catch (e) {} finally { autoPair.busy = false; }
+      return;
+    }
     if (!sessionDown()) { if (autoPair.attempts) { autoPair.attempts = 0; autoPair.nextAt = 0; } return; }
     /* ما نلمسش السوكيت طول ما فيه كود لسه ممكن حد يدخله (دقيقتين) */
     const fresh = state.status === 'pairing' && state.pairAt && (Date.now() - state.pairAt) < 120000;
@@ -550,7 +559,11 @@ function createSlot({ slot, store, logger, onIncoming, onGroupIncoming, onAlert 
   }
 
 
-  async function requestNewPairingCode() {
+  let pairKeepUntil = 0;   /* لحد امتى نفضل نجدد الكود لوحده */
+
+  async function requestNewPairingCode(opts) {
+    const keepMs = opts && typeof opts.keepMs === 'number' ? opts.keepMs : 0;
+    if (keepMs > 0) pairKeepUntil = Date.now() + keepMs;
     try { if (state.sock) state.sock.end(undefined); } catch {}
     state.status = 'starting';
     state.pairCode = '';
@@ -626,6 +639,6 @@ export function createWa({ store, logger, onIncoming, onGroupIncoming, onAlert }
     debugGroups: (...a) => active().debugGroups(...a),
     connect: () => { slots.forEach((s) => s.connect().catch(() => {})); },
     logout: (n) => pick(n).logout(),
-    requestNewPairingCode: (n) => pick(n).requestNewPairingCode()
+    requestNewPairingCode: (n) => pick(n).requestNewPairingCode({ keepMs: 20 * 60000 })
   };
 }
