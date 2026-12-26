@@ -530,6 +530,7 @@ function createSlot({ slot, store, logger, onIncoming, onGroupIncoming, onAlert 
 
   function snapshot() {
     return {
+      slot,
       status: state.status,
       connected: state.status === 'connected',
       number: state.me,
