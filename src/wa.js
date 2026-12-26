@@ -122,8 +122,11 @@ function createSlot({ slot, store, logger, onIncoming, onGroupIncoming, onAlert,
     return stuck && (Date.now() - downSince) > DOWN_GRACE_MS;
   }
 
+  let autoPausedUntil = 0;   /* 1.18: إيقاف مؤقت لمحاولات الربط التلقائي (عشان rate-limit واتساب) */
+
   async function autoPairTick() {
     if (!AUTO_PAIR || stopped || autoPair.busy) return;
+    if (Date.now() < autoPausedUntil) return;
     /* جلسة اتطلب لها كود: نفضل نجدده (كل ~٦٠ ثانية) لحد ما تتصل أو تنتهي المدة */
     if (slot !== 1 && Date.now() < pairKeepUntil) {
       if (state.status === 'connected') { pairKeepUntil = 0; return; }
@@ -187,7 +190,8 @@ function createSlot({ slot, store, logger, onIncoming, onGroupIncoming, onAlert,
       autoNote: autoPair.note,
       lastCodeAt: autoPair.lastAt || null,
       nextRefreshInSec: autoPair.nextAt ? Math.max(0, Math.round((autoPair.nextAt - Date.now()) / 1000)) : 0,
-      pairError: state.pairError || ''
+      pairError: state.pairError || '',
+      autoPausedForSec: autoPausedUntil > Date.now() ? Math.round((autoPausedUntil - Date.now()) / 1000) : 0
     };
   }
 
@@ -620,7 +624,9 @@ function createSlot({ slot, store, logger, onIncoming, onGroupIncoming, onAlert,
     return snapshot();
   }
 
-  return { slot, snapshot, sendText, sendMedia, sendReaction, checkNumber, logout, connect, requestNewPairingCode, listGroups, debugGroups, tick: autoPairTick };
+  const pauseAutoPair = (minutes) => { autoPausedUntil = Date.now() + Math.max(0, Number(minutes) || 0) * 60000; return { slot, pausedUntil: autoPausedUntil }; };
+
+  return { slot, snapshot, sendText, sendMedia, sendReaction, checkNumber, logout, connect, requestNewPairingCode, listGroups, debugGroups, pauseAutoPair, tick: autoPairTick };
 }
 
 /* ===== مدير الجلسات: ٤ جلسات مستقلة على نفس الرقم =====
@@ -684,6 +690,7 @@ export function createWa({ store, logger, onIncoming, onGroupIncoming, onAlert, 
     connect: () => { slots.forEach((s) => s.connect().catch(() => {})); },
     logout: (n) => pick(n).logout(),
     requestNewPairingCode: (n) => pick(n).requestNewPairingCode({ keepMs: 20 * 60000 }),
+    pauseAutoPair: (n, minutes) => pick(n).pauseAutoPair(minutes),
     /* مسح اعتماد جلسة بالكامل (creds + كل مفاتيحها) — slot1 محمي */
     resetSlot: async (n) => {
       const num = Number(n) || 1;

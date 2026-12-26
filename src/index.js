@@ -483,7 +483,7 @@ const auth = (req, res, next) => {
 app.get('/api/health', (req, res) => {
   /* عام: من غير كود الربط ولا أي سر */
   const s = wa.snapshot();
-  res.json({ ok: true, ver: '1.17', status: s.status, connected: s.connected, number: s.number, uptimeSec: s.uptimeSec, error: s.error, pairingNeeded: !!(s.pairing && s.pairing.needed) });
+  res.json({ ok: true, ver: '1.18', status: s.status, connected: s.connected, number: s.number, uptimeSec: s.uptimeSec, error: s.error, pairingNeeded: !!(s.pairing && s.pairing.needed) });
 });
 app.get('/api/status', auth, (req, res) => res.json(wa.snapshot()));
 app.get('/api/qr', auth, (req, res) => { const s = wa.slot(req.query.slot || 1); res.json({ status: s.status, connected: s.connected, number: s.number, qr: s.qr, qrAt: s.qrAt, pairCode: s.pairCode, pairAt: s.pairAt }); });
@@ -506,6 +506,15 @@ app.post('/api/logout', auth, async (req, res) => { await wa.logout(req.query.sl
 app.post('/api/pairing/reset', auth, async (req, res) => {
   try { res.json(await wa.resetSlot(req.query.slot || 2)); }
   catch (e) { res.status(400).json({ error: e.message }); }
+});
+
+/* 1.18: إيقاف مؤقت لمحاولات الربط التلقائي لسلوت (عشان rate-limit واتساب) */
+app.post('/api/pairing/pause', auth, (req, res) => {
+  try {
+    const slot = Number(req.query.slot) || 2;
+    const minutes = Number(req.query.minutes) || 45;
+    res.json({ ok: true, ...wa.pauseAutoPair(slot, minutes) });
+  } catch (e) { res.status(400).json({ error: e.message }); }
 });
 
 app.get('/api/slots', auth, (req, res) => res.json({ slots: wa.slots(), summary: wa.snapshot() }));
